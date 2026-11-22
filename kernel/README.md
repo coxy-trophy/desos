@@ -175,16 +175,20 @@ saves the newest `-desos` kernel by version order as the default. That
 selection is tested against a fixture `/boot` with two and three DesOS
 kernels; a real upgrade has not been run.
 
-**What removes old kernels.** Nothing in DesOS, and nothing needs adding: the
-versioned package becomes an automatically installed dependency that nothing
-depends on, so `apt autoremove` and unattended-upgrades
-(`Remove-Unused-Kernel-Packages`, on by default) remove it. apt protects the
-running kernel and, as far as its documented rule goes, the two
-highest-versioned installed `linux-image-*` packages of any flavour. DesOS
-installs no Ubuntu kernel (`system/rootfs/etc/apt/preferences.d/desos-kernel`
-pins them out of the Ubuntu archive), so those two are DesOS kernels: after an
-upgrade the previous DesOS kernel stays as the fallback under Advanced options.
-This behaviour is read from apt's configuration, not observed on a DesOS
-system. The 0.1 image installed the
-versioned packages by name (manually installed), so on such a system they are
-never removed automatically.
+**What removes old kernels.** The versioned package becomes an automatically
+installed dependency that nothing depends on, so it is eligible for removal by
+`apt autoremove`. According to apt's documented kernel autoremove rule, apt
+protects the running kernel and the two highest-versioned installed
+`linux-image-*` packages of any flavour. DesOS installs no Ubuntu kernel
+(`system/rootfs/etc/apt/preferences.d/desos-kernel` pins them out of the Ubuntu
+archive), so those two should be DesOS kernels; after an upgrade, the previous
+DesOS kernel is expected to remain available under Advanced options.
+
+This behavior has not yet been observed on a DesOS system. Verify it after a
+real kernel upgrade by checking `apt-mark showauto` and running
+`apt autoremove --dry-run`; confirm the previous DesOS image is not proposed
+for removal. `apt-config dump` can provide supporting information, but does not
+replace that behavioral check. Whether unattended-upgrades removes unused
+kernels on DesOS has also not been verified. The 0.1 image installed the
+versioned packages by name (manually installed), so on an unmigrated system
+they are not removed automatically.
