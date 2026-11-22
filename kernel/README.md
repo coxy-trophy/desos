@@ -1,7 +1,7 @@
 # DesOS preview kernel
 
 This recipe builds official, unmodified Linux **6.18.62** as
-`6.18.62-desos`, Debian package version `6.18.62-1desos1`. It never installs a
+`6.18.62-desos`, Debian package version `6.18.62-1desos2`. It never installs a
 kernel or changes a bootloader. Compilation is refused without `--guest-build`,
 a detected VM, and Ubuntu identification. Only the parent runs the worker VM.
 
@@ -139,16 +139,22 @@ boot and installation in disposable VMs.
 The Ubuntu 7.0 baseline has four inherited symbol type warnings when processed
 by 6.18: `ANDROID_BINDER_IPC`, `ANDROID_BINDERFS`,
 `BOOTPARAM_SOFTLOCKUP_PANIC` and `BOOTPARAM_HUNG_TASK_PANIC`. Upstream
-`olddefconfig` normalizes these. Android Binder IPC is disabled in this preview;
-Android-container compatibility is deferred. Ordinary Docker/namespaces/cgroups
-and DesConnect do not require Binder. The final required-config guard passes.
+`olddefconfig` normalizes these. Upstream Binder cannot be a module (Ubuntu's
+`binder_linux` comes from an Ubuntu source patch), so the fragment builds
+`ANDROID_BINDER_IPC` and `ANDROID_BINDERFS` in, from package version
+`6.18.62-1desos2`. Android containers such as Waydroid mount binderfs and create
+their binder nodes there; there is no `binder_linux` module to load, and Waydroid
+falls back to binderfs when its `modprobe` fails. `ANDROID_BINDER_DEVICES` stays
+empty as in the Ubuntu baseline. `1desos1` was built without Binder, so Waydroid
+fails on it with "Binder node "binder" for waydroid not found". The final
+required-config guard passes.
 
 ## Output contract
 
 All deliverable kernel artifacts are in **`WORK/packages/`**:
 
-- `linux-image-6.18.62-desos_6.18.62-1desos1_amd64.deb`
-- `linux-headers-6.18.62-desos_6.18.62-1desos1_amd64.deb`
+- `linux-image-6.18.62-desos_6.18.62-1desos2_amd64.deb`
+- `linux-headers-6.18.62-desos_6.18.62-1desos2_amd64.deb`
 - Any additional upstream-produced `.deb`, e.g. `linux-libc-dev` (not needed to
   install the boot kernel; do not replace the base libc headers unnecessarily).
 - `kernel-provenance.json`, final `config-6.18.62-desos`, `baseline.config`,

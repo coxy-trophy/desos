@@ -51,7 +51,7 @@ fi
 export ARCH=x86_64 KBUILD_BUILD_USER=desos KBUILD_BUILD_HOST=desos-builder
 export SOURCE_DATE_EPOCH=1793989063 KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP='Fri Nov  6 18:17:43 UTC 2026'
-export KDEB_PKGVERSION=6.18.62-1desos1 KDEB_CHANGELOG_DIST=desos
+export KDEB_PKGVERSION=6.18.62-1desos2 KDEB_CHANGELOG_DIST=desos
 export DEB_BUILD_OPTIONS="parallel=$jobs"
 export LC_ALL=C TZ=UTC
 python3 "$here/kernel_tools.py" configure --work "$work" --baseline "$work/baseline.config"

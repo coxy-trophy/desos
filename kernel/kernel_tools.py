@@ -65,6 +65,9 @@ def check_signature_status(status, allowed):
 
 def required_config():
     # Merge into a full Ubuntu generic config, never localmodconfig.
+    # Binder is built in: upstream cannot build it as a module (Ubuntu's
+    # binder_linux module needs Ubuntu's source patch), and Android containers
+    # such as Waydroid mount binderfs and create their own binder nodes.
     builtins = '''64BIT X86_64 SMP PCI PCI_MSI ACPI EFI EFI_STUB EFI_PARTITION
     MODULES BLK_DEV_INITRD DEVTMPFS DEVTMPFS_MOUNT TMPFS TMPFS_POSIX_ACL
     PROC_FS SYSFS UNIX INET IPV6 PACKET UNIX98_PTYS FHANDLE
@@ -79,7 +82,8 @@ def required_config():
     BLK_DEV_LOOP BLK_DEV_SD SCSI ATA SATA_AHCI BLK_DEV_NVME
     USB_XHCI_HCD USB_XHCI_PCI USB_EHCI_HCD USB_EHCI_PCI USB_OHCI_HCD
     USB_UHCI_HCD USB_STORAGE USB_UAS DM_CRYPT BLK_DEV_DM
-    NETFILTER BRIDGE VETH TUN NET_NS CGROUP_PIDS MEMCG CGROUP_SCHED'''.split()
+    NETFILTER BRIDGE VETH TUN NET_NS CGROUP_PIDS MEMCG CGROUP_SCHED
+    ANDROID_BINDER_IPC ANDROID_BINDERFS'''.split()
     modules = '''BTRFS_FS SND SND_PCM SND_HDA_CORE DRM_I915 DRM_NOUVEAU IWLWIFI IWLMVM R8169 SND_HDA_INTEL
     SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI'''.split()
     values = {key: 'y' for key in builtins}

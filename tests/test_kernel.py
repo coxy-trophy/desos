@@ -46,6 +46,17 @@ class KernelContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'SYSTEM_TRUSTED_KEYS'):
                 self.mod.check_config(path)
 
+    def test_binder_is_built_in_for_android_containers(self):
+        required = self.mod.required_config()
+        self.assertEqual(required['ANDROID_BINDER_IPC'], 'y')
+        self.assertEqual(required['ANDROID_BINDERFS'], 'y')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / '.config'
+            lines = [f"CONFIG_{key}={value}" for key, value in required.items()]
+            path.write_text('\n'.join(lines).replace('CONFIG_ANDROID_BINDERFS=y', '# CONFIG_ANDROID_BINDERFS is not set') + '\n')
+            with self.assertRaisesRegex(ValueError, 'ANDROID_BINDERFS'):
+                self.mod.check_config(path)
+
     def test_source_filter_preserves_safe_link_spelling_and_refuses_escape(self):
         import tarfile
         with tempfile.TemporaryDirectory() as tmp:
