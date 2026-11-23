@@ -1,0 +1,257 @@
+#!/usr/bin/python3 -I
+"""Run an installer that refuses DesOS as if on the Ubuntu 26.04 DesOS is built on.
+
+    desos-compat [--yes] [--as-root] COMMAND [ARGUMENT...]
+    desos-compat --check
+
+Some installers read /etc/os-release, see DesOS and stop ("not supported"), though
+what they install works here. desos-compat runs one such command in a private view
+of the system where /etc/os-release, /etc/lsb-release and so `lsb_release` show the
+Ubuntu originals DesOS keeps beside its own (/usr/lib/os-release.ubuntu and
+/etc/lsb-release.ubuntu). Nothing else changes, and every other program still sees
+DesOS; the view ends with the command.
+
+Before running a script it lists what the script looks set to do to the system
+(package sources, signing keys, packages, downloads run as programs) and asks.
+Afterwards it reports what did change: package sources and keys added or changed,
+and packages installed. It asks for your password (sudo) to make the private view,
+then runs the command as you; --as-root runs it as root instead.
+
+`desos-compat --check` prints what a command run this way sees.
+"""
+import argparse
+import datetime
+import os
+import pwd
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# DesOS's own identity, and the Ubuntu original desos-release diverted aside.
+ORIGINALS = (
+    (Path('/usr/lib/os-release.ubuntu'), Path('/usr/lib/os-release')),
+    (Path('/etc/lsb-release.ubuntu'), Path('/etc/lsb-release')),
+)
+# What the command keeps of your session when sudo has cleared the environment.
+CARRIED = ('PATH', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
+           'TERM', 'LANG', 'LANGUAGE', 'LC_ALL', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'COLORTERM')
+# Where package sources and the keys that sign them live.
+WATCHED = ('etc/apt/sources.list', 'etc/apt/sources.list.d', 'etc/apt/keyrings', 'etc/apt/trusted.gpg.d',
+           'etc/apt/trusted.gpg', 'usr/share/keyrings', 'etc/apt/preferences.d')
+
+PATTERNS = (
+    ('changes package sources', re.compile(r'(sources\.list|\.sources\b|add-apt-repository|^\s*deb\s+(\[[^\]]*\]\s*)?https?://|software-properties)')),
+    ('changes signing keys', re.compile(r'(apt-key\s|gpg\s.*--dearmou?r|/etc/apt/keyrings|/usr/share/keyrings|trusted\.gpg)')),
+    ('installs packages', re.compile(r'\b(apt(-get)?\s+(-\S+\s+)*install|dpkg\s+(-\S+\s+)*-i\b|snap\s+install|flatpak\s+install|pip3?\s+install)')),
+    ('runs a downloaded program', re.compile(r'(curl|wget)\b[^|#]*\|\s*(sudo\s+)?(ba|z|da)?sh\b')),
+    ('changes system files', re.compile(r'(>>?\s*/etc/|\btee\s+(-a\s+)?/etc/|\brm\s+-[a-z]*r[a-z]*f?\s+/(usr|etc|opt|var)\b)')),
+)
+
+
+def preview(text):
+    """What a script looks set to do to the system: (kind, line) once each, in order."""
+    found = []
+    seen = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        for kind, pattern in PATTERNS:
+            if pattern.search(stripped) and (kind, stripped) not in seen:
+                seen.add((kind, stripped))
+                found.append((kind, stripped[:160]))
+    return found
+
+
+def script_text(path, limit=2 * 1024 * 1024):
+    """The text of a script, or None for a program or anything too large to read."""
+    try:
+        data = Path(path).read_bytes()[:limit + 1]
+    except OSError:
+        return None
+    if len(data) > limit or b'\0' in data[:4096]:
+        return None
+    return data.decode('utf-8', 'replace')
+
+
+def snapshot(root=Path('/')):
+    """Size and change time of every package source and key file."""
+    state = {}
+    for name in WATCHED:
+        path = root / name
+        paths = sorted(path.rglob('*')) if path.is_dir() else [path]
+        for item in paths:
+            try:
+                info = item.stat()
+            except OSError:
+                continue
+            if item.is_file():
+                state[str(item.relative_to(root))] = (info.st_size, info.st_mtime_ns)
+    return state
+
+
+def changes(before, after):
+    """Files added, changed and removed between two snapshots."""
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    changed = sorted(name for name in set(before) & set(after) if before[name] != after[name])
+    return added, changed, removed
+
+
+def installed_since(log_text, start):
+    """'package version' for each package dpkg finished installing at or after start."""
+    result = []
+    for line in log_text.splitlines():
+        parts = line.split()
+        if len(parts) < 6 or parts[2] != 'status' or parts[3] != 'installed':
+            continue
+        try:
+            when = datetime.datetime.strptime(parts[0] + ' ' + parts[1], '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            continue
+        entry = parts[4].split(':')[0] + ' ' + parts[5]
+        if when >= start and entry not in result:
+            result.append(entry)
+    return result
+
+
+def report(before, start, root=Path('/')):
+    added, changed, removed = changes(before, snapshot(root))
+    try:
+        log = (root / 'var/log/dpkg.log').read_text(errors='replace')
+    except OSError:
+        log = ''
+    packages = installed_since(log, start)
+    lines = []
+    for title, items in (('Package sources and keys added', added), ('Changed', changed), ('Removed', removed),
+                         ('Packages installed or upgraded', packages)):
+        if items:
+            lines.append(title + ':')
+            lines.extend('  ' + item for item in items)
+    return lines or ['It changed no package sources, keys or packages.']
+
+
+def ubuntu_view():
+    """Make this process's mounts private and show the Ubuntu originals in them."""
+    missing = [str(original) for original, _ in ORIGINALS if not original.is_file()]
+    if missing:
+        raise SystemExit('desos-compat: this system does not keep the Ubuntu originals (' + ', '.join(missing) + ')')
+    os.unshare(os.CLONE_NEWNS)
+    subprocess.run(['mount', '--make-rprivate', '/'], check=True)
+    for original, shown in ORIGINALS:
+        subprocess.run(['mount', '--bind', str(original), str(shown)], check=True)
+
+
+def resolve(command):
+    if '/' in command:
+        path = Path(command).expanduser()
+        if not path.exists():
+            raise SystemExit(f'desos-compat: {command}: no such file')
+        return str(path.resolve())
+    found = shutil.which(command)
+    if not found:
+        raise SystemExit(f'desos-compat: {command}: command not found')
+    return found
+
+
+def confirm(command, arguments, assume_yes):
+    """Show what the script looks set to do, and ask. True to go ahead."""
+    text = script_text(command)
+    shown = shlex.join([command, *arguments])
+    print(f'desos-compat: {shown} will see Ubuntu 26.04 instead of DesOS while it runs.')
+    if text is None:
+        print('It is a program, not a script, so what it will do cannot be read beforehand.')
+    else:
+        found = preview(text)
+        if found:
+            print('It looks set to:')
+            shown_per_kind = {}
+            for kind, line in found:
+                shown_per_kind[kind] = shown_per_kind.get(kind, 0) + 1
+                if shown_per_kind[kind] <= 4:
+                    print(f'  {kind}:  {line}')
+            for kind, count in shown_per_kind.items():
+                if count > 4:
+                    print(f'  {kind}: {count - 4} more line{"s" if count > 5 else ""} like these')
+            print('A script can take different branches than these lines suggest; read it if unsure.')
+        else:
+            print('Nothing in it looks set to change package sources, keys, packages or system files.')
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        print('desos-compat: not asking without a terminal; add --yes to run it anyway', file=sys.stderr)
+        return False
+    try:
+        return input('Run it? [y/N] ').strip().lower() in ('y', 'yes')
+    except EOFError:
+        return False
+
+
+def run_inside(command, arguments, user, environment, as_root):
+    """As root: make the view, run the command (as `user` unless as_root), report."""
+    start = datetime.datetime.now().replace(microsecond=0)
+    before = snapshot()
+    ubuntu_view()
+    environment = dict(environment)
+    if user is not None and not as_root:
+        entry = pwd.getpwuid(user)
+        environment.update(HOME=entry.pw_dir, USER=entry.pw_name, LOGNAME=entry.pw_name)
+        argv = ['setpriv', f'--reuid={entry.pw_uid}', f'--regid={entry.pw_gid}', '--init-groups', '--', command, *arguments]
+    else:
+        argv = [command, *arguments]
+    environment.setdefault('PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+    code = subprocess.run(argv, env=environment).returncode
+    print(f'\ndesos-compat: {Path(command).name} finished ({"ok" if code == 0 else f"exit {code}"}). What changed:')
+    for line in report(before, start):
+        print('  ' + line)
+    return code
+
+
+def check():
+    """What a command run under desos-compat sees, from the originals."""
+    for original, shown in ORIGINALS:
+        print(f'{shown} shows {original}:')
+        try:
+            print(''.join('  ' + line for line in original.read_text().splitlines(True)))
+        except OSError as error:
+            print(f'  missing: {error}')
+            return 1
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='desos-compat', description=__doc__.split('\n\n')[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--yes', action='store_true', help='run without asking')
+    parser.add_argument('--as-root', action='store_true', help='run the command as root, not as you')
+    parser.add_argument('--check', action='store_true', help='show what a command run this way sees')
+    parser.add_argument('--_user', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--_env', action='append', default=[], help=argparse.SUPPRESS)
+    parser.add_argument('command', nargs='?')
+    parser.add_argument('arguments', nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    if args.check:
+        return check()
+    if not args.command:
+        parser.print_usage(sys.stderr)
+        return 2
+    command = resolve(args.command)
+    if os.geteuid() != 0:
+        if not confirm(command, args.arguments, args.yes):
+            return 1
+        carried = [f'--_env={name}={os.environ[name]}' for name in CARRIED if name in os.environ]
+        inner = [sys.executable, '-I', os.path.abspath(__file__), '--yes', f'--_user={os.getuid()}', *carried]
+        if args.as_root:
+            inner.append('--as-root')
+        os.execvp('sudo', ['sudo', '--', *inner, '--', command, *args.arguments])
+    if args._user is None and not args.yes and not confirm(command, args.arguments, False):
+        return 1
+    environment = dict(entry.split('=', 1) for entry in args._env if '=' in entry)
+    return run_inside(command, args.arguments, args._user, environment, args.as_root)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
