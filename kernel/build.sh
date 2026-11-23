@@ -1,31 +1,33 @@
 #!/usr/bin/env bash
-# Build only inside the explicitly authorized Ubuntu build VM. Never installs.
+# Builds the DesOS kernel packages on DesOS itself, as an ordinary user, into a work
+# directory. Never installs a kernel, runs sudo, or touches /boot or the bootloader.
 set -euo pipefail
-if [[ ${1:-} != --guest-build || $# != 3 ]]; then
-    echo 'Usage: build-guest.sh --guest-build /absolute/work/directory /absolute/baseline.config' >&2
+if [[ ${1:-} != --build || $# -lt 2 || $# -gt 3 ]]; then
+    echo 'Usage: build.sh --build /absolute/work/directory [/absolute/baseline.config]' >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 jobs=$(python3 "$here/kernel_tools.py" build-jobs)
 export DESOS_BUILD_JOBS="$jobs"
-if ! systemd-detect-virt --vm --quiet; then
-    echo 'Refusing kernel compilation outside a detected virtual machine' >&2
+if [[ $(id -u) == 0 ]]; then
+    echo 'Refusing to build the kernel as root; run it as an ordinary user' >&2
     exit 2
 fi
 # shellcheck source=/etc/os-release
 source /etc/os-release
-if [[ ${ID:-} != ubuntu ]]; then
-    echo 'Kernel worker must use Ubuntu; this script does not provision the host' >&2
+if [[ ${ID:-} != desos ]]; then
+    echo 'The DesOS kernel is built on DesOS' >&2
     exit 2
 fi
 work=$2
-baseline=$3
+# DesOS's own kernel configuration, kept in this directory.
+baseline=${3:-$here/desos-baseline.config}
 if [[ $work != /* || $baseline != /* || ! -f $baseline || $work == / ]]; then
-    echo 'Explicit absolute work directory and existing baseline config required' >&2
+    echo 'An absolute work directory and an existing baseline config are required' >&2
     exit 2
 fi
 for tool in python3 gpg make gcc ld flex bison dpkg-deb dpkg-buildpackage fakeroot rsync bc pahole; do
-    command -v "$tool" >/dev/null || { echo "Missing guest build dependency: $tool" >&2; exit 2; }
+    command -v "$tool" >/dev/null || { echo "Missing build dependency: $tool (see kernel/README.md)" >&2; exit 2; }
 done
 mkdir -p "$work"
 work=$(realpath "$work")
@@ -51,12 +53,14 @@ fi
 export ARCH=x86_64 KBUILD_BUILD_USER=desos KBUILD_BUILD_HOST=desos-builder
 export SOURCE_DATE_EPOCH=1793989063 KBUILD_BUILD_VERSION=1
 export KBUILD_BUILD_TIMESTAMP='Fri Nov  6 18:17:43 UTC 2026'
-export KDEB_PKGVERSION=6.18.62-1desos1 KDEB_CHANGELOG_DIST=desos
+export KDEB_PKGVERSION=6.18.62-1desos2 KDEB_CHANGELOG_DIST=desos
 export DEB_BUILD_OPTIONS="parallel=$jobs"
 export LC_ALL=C TZ=UTC
 python3 "$here/kernel_tools.py" configure --work "$work" --baseline "$work/baseline.config"
+# The pinned release, e.g. 6.18.62.2-desos (see kernel_release in kernel_tools.py).
+expected_release=$(python3 "$here/kernel_tools.py" release)
 release=$(make --silent -C "$source_dir" O="$build_dir" kernelrelease)
-if [[ $release != 6.18.62-desos ]]; then
+if [[ $release != "$expected_release" ]]; then
     echo "Unexpected kernel release: $release" >&2
     exit 2
 fi
@@ -80,8 +84,8 @@ for artifact in "${artifacts[@]}"; do
     fi
     cp -- "$artifact" "$packages/"
 done
-image=("$packages"/linux-image-6.18.62-desos_*.deb)
-headers=("$packages"/linux-headers-6.18.62-desos_*.deb)
+image=("$packages"/linux-image-"$release"_*.deb)
+headers=("$packages"/linux-headers-"$release"_*.deb)
 if (( ${#image[@]} != 1 || ${#headers[@]} != 1 )); then
     echo 'Expected exactly one DesOS linux-image and linux-headers package' >&2
     exit 1

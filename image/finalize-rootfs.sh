@@ -17,7 +17,8 @@ provenance=${3:-}
 # Build evidence is signed on the host together with the repository; this
 # worker holds no private key and installs exactly those signed bytes.
 evidence=$repo/build-evidence
-evidence_files=(kernel-provenance.json source-pin.json signature-status.txt signature-log.txt config-6.18.62-desos baseline.config desktop-pin.json)
+kernel_release=$(python3 "$recipes/kernel/kernel_tools.py" release)
+evidence_files=(kernel-provenance.json source-pin.json signature-status.txt signature-log.txt "config-$kernel_release" baseline.config desktop-pin.json)
 [[ -s $evidence/SHA256SUMS && -s $evidence/SHA256SUMS.asc ]] || {
     echo 'Repository carries no signed build evidence; rebuild it with component_repo.py --evidence' >&2; exit 2; }
 for name in "${evidence_files[@]}"; do

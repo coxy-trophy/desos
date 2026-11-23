@@ -11,7 +11,7 @@ Example (operator supplies an existing development signing key):
     --deb-input /abs/desos-packages \\
     --evidence /abs/kernel/kernel-provenance.json --evidence /abs/kernel/source-pin.json \\
     --evidence /abs/kernel/signature-status.txt --evidence /abs/kernel/signature-log.txt \\
-    --evidence /abs/kernel/config-6.18.62-desos --evidence /abs/kernel/baseline.config \\
+    --evidence /abs/kernel/config-6.18.62.2-desos --evidence /abs/kernel/baseline.config \\
     --evidence image/desktop-pin.json \\
     --output /abs/new-component-repo --gpg-home /abs/dedicated-gnupg \\
     --key-fingerprint FULL_PRIMARY_FINGERPRINT

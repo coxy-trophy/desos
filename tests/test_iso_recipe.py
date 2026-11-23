@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import shutil
 import subprocess
@@ -14,6 +15,16 @@ class IsoRecipeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('iso_recipe', ROOT / 'image/iso_recipe.py')
         cls.recipe = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.recipe)
+
+    def test_the_image_kernel_is_the_pinned_release(self):
+        pin = json.loads((ROOT / 'kernel/source-pin.json').read_text())
+        self.assertEqual(self.recipe.UPSTREAM, pin['version'] + pin['localversion'])
+        self.assertEqual(self.recipe.UPSTREAM, '6.18.62.2-desos')
+        with tempfile.TemporaryDirectory() as temporary:
+            bad = pathlib.Path(temporary) / 'pin.json'
+            bad.write_text(json.dumps(dict(pin, localversion='-generic')))
+            with self.assertRaises(ValueError):
+                self.recipe.pinned_release(bad)
 
     def test_staging_paths_refuse_system_paths_symlinks_and_overlap(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -33,17 +44,24 @@ class IsoRecipeTests(unittest.TestCase):
             root = pathlib.Path(temporary)
             (root / 'boot').mkdir()
             (root / 'lib/modules').mkdir(parents=True)
-            versions = ['6.18.62-desos', '99.0-unrelated']
+            pinned = self.recipe.UPSTREAM
+            # The pinned kernel next to an earlier DesOS kernel: the pinned one is used.
+            versions = [pinned, '6.18.62-desos', '99.0-unrelated']
             for version in versions:
                 (root / f'boot/vmlinuz-{version}').write_bytes(b'kernel')
                 (root / f'lib/modules/{version}').mkdir()
-            self.assertEqual(self.recipe.select_kernels(root), {'upstream': '6.18.62-desos'})
+            self.assertEqual(self.recipe.select_kernels(root), {'upstream': pinned})
             # A Ubuntu kernel left in the image is refused, not quietly shipped.
             (root / 'boot/vmlinuz-7.0.0-38-generic').write_bytes(b'kernel')
             with self.assertRaisesRegex(ValueError, 'Ubuntu kernel'):
                 self.recipe.select_kernels(root)
             (root / 'boot/vmlinuz-7.0.0-38-generic').unlink()
-            (root / 'lib/modules/6.18.62-desos').rmdir()
+            # Only the earlier kernel: the pinned one is missing, so the image is refused.
+            (root / f'boot/vmlinuz-{pinned}').unlink()
+            with self.assertRaisesRegex(ValueError, 'absent'):
+                self.recipe.select_kernels(root)
+            (root / f'boot/vmlinuz-{pinned}').write_bytes(b'kernel')
+            (root / f'lib/modules/{pinned}').rmdir()
             with self.assertRaisesRegex(ValueError, 'modules'):
                 self.recipe.select_kernels(root)
 
@@ -183,17 +201,18 @@ class IsoRecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
             (root / 'boot').mkdir()
-            for version in ['6.18.62-desos']:
+            pinned = self.recipe.UPSTREAM
+            for version in [pinned]:
                 (root / f'boot/vmlinuz-{version}').write_bytes(b'kernel')
                 (root / f'lib/modules/{version}').mkdir(parents=True)
-            image = root / 'boot/vmlinuz-6.18.62-desos'
+            image = root / f'boot/vmlinuz-{pinned}'
             image.rename(root / 'boot/real-kernel')
             image.symlink_to('/boot/real-kernel')
             with self.assertRaisesRegex(ValueError, 'symlink'):
                 self.recipe.select_kernels(root)
             image.unlink()
             image.write_bytes(b'kernel')
-            (root / 'boot/initrd.img-6.18.62-desos').symlink_to('/boot/worker-initrd')
+            (root / f'boot/initrd.img-{pinned}').symlink_to('/boot/worker-initrd')
             with self.assertRaisesRegex(ValueError, 'symlink'):
                 self.recipe.select_kernels(root)
 
