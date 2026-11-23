@@ -94,9 +94,9 @@ class KernelContract(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.mod.build_jobs(value)
 
-    def test_invalid_build_jobs_refuse_before_guest_or_work_actions(self):
+    def test_invalid_build_jobs_refuse_before_any_work(self):
         environment = dict(os.environ, DESOS_BUILD_JOBS='5')
-        result = subprocess.run(['bash', str(ROOT / 'kernel/build-guest.sh'), '--guest-build', '/must/not/be/created', '/missing/baseline'], env=environment, capture_output=True, text=True)
+        result = subprocess.run(['bash', str(ROOT / 'kernel/build.sh'), '--build', '/must/not/be/created', '/missing/baseline'], env=environment, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('DESOS_BUILD_JOBS', result.stderr)
         self.assertFalse(pathlib.Path('/must/not/be/created').exists())
@@ -120,10 +120,22 @@ class KernelContract(unittest.TestCase):
             evidence = json.loads((packages / 'kernel-provenance.json').read_text())
             self.assertEqual(evidence['build_jobs'], 4)
 
-    def test_build_refuses_without_guest_opt_in(self):
-        result = subprocess.run(['bash', str(ROOT / 'kernel/build-guest.sh')], capture_output=True, text=True)
+    def test_build_refuses_without_the_build_opt_in(self):
+        result = subprocess.run(['bash', str(ROOT / 'kernel/build.sh')], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--guest-build', result.stderr)
+        self.assertIn('--build', result.stderr)
+
+    def test_the_build_needs_no_ubuntu_worker(self):
+        script = (ROOT / 'kernel/build.sh').read_text()
+        self.assertIn('ID:-} != desos', script)
+        self.assertNotIn('ubuntu', script.lower())
+        self.assertNotIn('systemd-detect-virt', script)
+        self.assertIn('desos-baseline.config', script)
+
+    def test_desos_owns_its_kernel_baseline(self):
+        baseline = self.mod.parse_config(ROOT / 'kernel/desos-baseline.config')
+        self.assertIn('X86_64', baseline)
+        self.assertIn('ANDROID_BINDER_IPC', baseline)
 
     def test_tree_verification_rejects_mutation_and_untracked_source(self):
         import tarfile

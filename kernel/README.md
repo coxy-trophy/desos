@@ -2,8 +2,9 @@
 
 This recipe builds official, unmodified Linux **6.18.62** as
 `6.18.62-desos`, Debian package version `6.18.62-1desos2`. It never installs a
-kernel or changes a bootloader. Compilation is refused without `--guest-build`,
-a detected VM, and Ubuntu identification. Only the parent runs the worker VM.
+kernel or changes a bootloader. It builds on DesOS itself, as an ordinary user:
+compilation is refused without `--build`, on anything but DesOS (`ID=desos`), and
+as root. No other distribution's machine or worker VM is involved.
 
 ## Upstream authentication and pin
 
@@ -42,32 +43,32 @@ Replaying the recipe uses the frozen metadata snapshot; it does not silently
 advance the selected version when upstream releases.json changes. Updates must
 explicitly repin and verify the upstream status and maintainer fingerprint.
 
-## Worker setup and commands
+## Build setup and commands
 
-Use an isolated Ubuntu x86-64 worker with two build jobs by default, around 5 GiB RAM plus
-swap, and at least 25 GiB free (a full inherited generic config can require more).
-Provision ordinary Ubuntu package dependencies in the worker, never the host:
+Build on DesOS with two jobs by default. Allow around 4 GiB of free RAM plus swap
+and at least 25 GiB of free disk; the full configuration can need more. The
+build tools are ordinary packages; the person installing them runs:
 
 ```sh
 sudo apt-get install build-essential flex bison libssl-dev libelf-dev libdw-dev kmod bc rsync \
   fakeroot dpkg-dev debhelper dwarves gnupg python3 xz-utils
 ```
 
-Copy this entire `kernel/` directory to `/opt/desos-build/recipe/kernel/` and the
-complete original Ubuntu generic `/boot/config-*` to the explicit baseline path.
-Existing authenticated downloads can be copied to the work directory to avoid
-redownloading. `.tar.xz` and `.tar.sign` keep their exact upstream filenames.
-Do not copy a development home directory, SSH state or private keys.
+The kernel configuration is DesOS's own: `desos-baseline.config` in this
+directory, used unless another baseline is given. It began on 10 Nov 2026 as a
+frozen copy of a full generic distribution configuration, which gives broad
+hardware coverage. It is now maintained here, and the required fragment in
+`kernel_tools.py` is applied over it. Existing authenticated downloads can be
+copied into the work directory to avoid downloading them again; `.tar.xz` and
+`.tar.sign` keep their exact upstream filenames.
 
 ```sh
-bash /opt/desos-build/recipe/kernel/build-guest.sh --guest-build \
-  /opt/desos-build/kernel /opt/desos-build/kernel/baseline.config \
-  > /opt/desos-build/kernel-build.log 2>&1
+bash kernel/build.sh --build "$PWD/work/kernel" > work/kernel-build.log 2>&1
 ```
 
-The baseline is mandatory; there is no `localmodconfig` or host-config fallback.
-The script freezes its original baseline, configures via upstream
-`scripts/config` and `olddefconfig`, and checks the final effective config.
+There is no `localmodconfig` or running-system fallback. The script freezes its
+baseline into the work directory, configures with upstream `scripts/config` and
+`olddefconfig`, and checks the final effective config.
 An existing valid build config is preserved to resume an interrupted build;
 use a new work directory after changing the baseline or compiler/config recipe.
 The concurrency-only `DESOS_BUILD_JOBS` setting accepts exactly **1, 2, 3 or 4**;
@@ -76,8 +77,7 @@ both outer make and Debian's nested make via `DEB_BUILD_OPTIONS`, and the final
 invocation's actual bounded count is written as `build_jobs` in provenance.
 
 ```sh
-DESOS_BUILD_JOBS=4 bash /opt/desos-build/recipe/kernel/build-guest.sh --guest-build \
-  /opt/desos-build/kernel /opt/desos-build/kernel/baseline.config
+DESOS_BUILD_JOBS=4 bash kernel/build.sh --build "$PWD/work/kernel"
 ```
 
 To increase concurrency, first gracefully stop the active build and wait until
@@ -94,7 +94,7 @@ Rootless preparatory commands are also available without invoking compilation:
 ```sh
 python3 kernel/kernel_tools.py fetch --work work/kernel
 python3 kernel/kernel_tools.py extract --work work/kernel
-python3 kernel/kernel_tools.py configure --work work/kernel --baseline work/kernel/baseline.config
+python3 kernel/kernel_tools.py configure --work work/kernel --baseline kernel/desos-baseline.config
 python3 kernel/kernel_tools.py check-config --work work/kernel
 python3 -m unittest discover -s tests -p 'test_kernel*.py' -v
 ```
@@ -107,11 +107,11 @@ The recipe uses upstream `bindeb-pkg`, fixed release timestamp/build identity,
 versions and package hashes make the build inspectable and repeatable. The generated module
 signing key also makes independent fresh builds differ byte for byte. Bitwise
 identity across different toolchain versions or fresh signing keys is not claimed; provenance captures
-the actual guest tools. Debian changelog/buildinfo timestamps can also vary.
+the actual build tools. Debian changelog/buildinfo timestamps can also vary.
 
 ## Configuration choices and device support
 
-The complete Ubuntu generic baseline retains broad device and desktop coverage.
+The full DesOS baseline (`desos-baseline.config`) keeps broad device and desktop coverage.
 The checked fragment promotes boot essentials, EFI stub/partition support,
 ACPI, virtio, storage, USB, FAT/ext4, ISO9660, squashfs xz/zstd, overlay, networking,
 namespaces/cgroups and AppArmor/security support. Legacy BIOS boot uses GRUB;
@@ -126,17 +126,17 @@ this recipe does not certify proprietary NVIDIA DKMS or all GPU power features.
 
 Debug information/BTF, Rust-in-kernel, WERROR and embedded kernel headers are
 disabled to fit the preview build budget. Desktop Rust applications are separate.
-Ubuntu certificate filenames are removed through `.config` string settings;
+The baseline's distribution certificate filenames are removed through `.config` string settings;
 there are no source changes. Modules are signed with the ordinary build-generated
 `O=build/certs/signing_key.pem` and embedded public certificate. Signature
 enforcement is not forced (`MODULE_SIG_FORCE=n`). The generated private key stays
-only in the ignored worker build directory; every actual `.deb` payload is
+only in the ignored build work directory; every actual `.deb` payload is
 checked for private-key filenames and PEM material before provenance is emitted.
-Never ship or copy the worker build directory. Secure Boot is not certified. Packaging/integration must generate an initramfs
-with needed modules and firmware, retain the Ubuntu recovery kernel, and test
+Never ship or copy the build work directory. Secure Boot is not certified. Packaging/integration must generate an initramfs
+with needed modules and firmware, keep the previous DesOS kernel as the fallback, and test
 boot and installation in disposable VMs.
 
-The Ubuntu 7.0 baseline has four inherited symbol type warnings when processed
+The baseline, which came from a 7.0 generic configuration, has four inherited symbol type warnings when processed
 by 6.18: `ANDROID_BINDER_IPC`, `ANDROID_BINDERFS`,
 `BOOTPARAM_SOFTLOCKUP_PANIC` and `BOOTPARAM_HUNG_TASK_PANIC`. Upstream
 `olddefconfig` normalizes these. Upstream Binder cannot be a module (Ubuntu's
@@ -145,7 +145,7 @@ by 6.18: `ANDROID_BINDER_IPC`, `ANDROID_BINDERFS`,
 `6.18.62-1desos2`. Android containers such as Waydroid mount binderfs and create
 their binder nodes there; there is no `binder_linux` module to load, and Waydroid
 falls back to binderfs when its `modprobe` fails. `ANDROID_BINDER_DEVICES` stays
-empty as in the Ubuntu baseline. `1desos1` was built without Binder, so Waydroid
+empty, as in the baseline. `1desos1` was built without Binder, so Waydroid
 fails on it with "Binder node "binder" for waydroid not found". The final
 required-config guard passes.
 
@@ -161,7 +161,7 @@ All deliverable kernel artifacts are in **`WORK/packages/`**:
   `source-pin.json`, signature status/log and `SHA256SUMS`.
 
 The provenance contains public hashes, tool versions, fixed build identity and
-upstream fingerprint only. It does not recursively enumerate the worker or copy
+upstream fingerprint only. It does not recursively enumerate the work directory or copy
 signing material. The image builder should authenticate its local repository
 metadata separately and consume the image/headers packages by exact version.
 The script does not run `dpkg -i`, initramfs generation or GRUB configuration.

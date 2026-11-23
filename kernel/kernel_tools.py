@@ -348,7 +348,7 @@ def main():
                          'config_sha256': digest(build / '.config'), 'baseline_config_sha256': digest(args.baseline),
                          'source_date_epoch': pin['source_date_epoch'], 'build_user': 'desos', 'build_host': 'desos-builder',
                          'build_jobs': jobs, 'config_recipe_sha256': digest(HERE / 'kernel_tools.py'),
-                         'build_script_sha256': digest(HERE / 'build-guest.sh'),
+                         'build_script_sha256': digest(HERE / 'build.sh'),
                          'packages': {p.name: digest(p) for p in sorted(args.packages.glob('*.deb'))},
                          'toolchain': {tool: subprocess.run([tool, '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0] for tool in ['gcc', 'ld', 'make', 'dpkg-deb']}})
         write_json(args.packages / 'kernel-provenance.json', evidence)
