@@ -10,7 +10,19 @@ import shutil
 import subprocess
 import uuid
 
-UPSTREAM = '6.18.62-desos'
+KERNEL_PIN = Path(__file__).resolve().parent.parent / 'kernel/source-pin.json'
+
+
+def pinned_release(pin=KERNEL_PIN):
+    """The DesOS kernel release the image must carry, from the kernel pin."""
+    data = json.loads(Path(pin).read_text(encoding='utf-8'))
+    local = data['localversion']
+    if not re.fullmatch(r'(\.[0-9]+)?-desos', local):
+        raise ValueError('kernel pin localversion must be -desos or .N-desos: ' + local)
+    return data['version'] + local
+
+
+UPSTREAM = pinned_release()
 BASE = Path('/srv/desos-build')
 
 

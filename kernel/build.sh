@@ -57,8 +57,10 @@ export KDEB_PKGVERSION=6.18.62-1desos2 KDEB_CHANGELOG_DIST=desos
 export DEB_BUILD_OPTIONS="parallel=$jobs"
 export LC_ALL=C TZ=UTC
 python3 "$here/kernel_tools.py" configure --work "$work" --baseline "$work/baseline.config"
+# The pinned release, e.g. 6.18.62.2-desos (see kernel_release in kernel_tools.py).
+expected_release=$(python3 "$here/kernel_tools.py" release)
 release=$(make --silent -C "$source_dir" O="$build_dir" kernelrelease)
-if [[ $release != 6.18.62-desos ]]; then
+if [[ $release != "$expected_release" ]]; then
     echo "Unexpected kernel release: $release" >&2
     exit 2
 fi
@@ -82,8 +84,8 @@ for artifact in "${artifacts[@]}"; do
     fi
     cp -- "$artifact" "$packages/"
 done
-image=("$packages"/linux-image-6.18.62-desos_*.deb)
-headers=("$packages"/linux-headers-6.18.62-desos_*.deb)
+image=("$packages"/linux-image-"$release"_*.deb)
+headers=("$packages"/linux-headers-"$release"_*.deb)
 if (( ${#image[@]} != 1 || ${#headers[@]} != 1 )); then
     echo 'Expected exactly one DesOS linux-image and linux-headers package' >&2
     exit 1

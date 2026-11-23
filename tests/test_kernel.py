@@ -57,6 +57,41 @@ class KernelContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ANDROID_BINDERFS'):
                 self.mod.check_config(path)
 
+    def test_the_binder_rebuild_installs_beside_the_previous_kernel(self):
+        pin = json.loads((ROOT / 'kernel/source-pin.json').read_text())
+        release = self.mod.kernel_release()
+        self.assertEqual(release, '6.18.62.2-desos')
+        self.assertEqual(self.mod.required_config()['LOCALVERSION'], '"%s"' % pin['localversion'])
+        # Keeps the -desos suffix the boot hooks glob for, and version-sorts above
+        # the 1desos1 kernel and below the next upstream release.
+        self.assertTrue(release.endswith('-desos'))
+        order = subprocess.run(['sort', '-V'], input='6.18.64-desos\n%s\n6.18.62-desos\n' % release,
+                               capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(order, ['6.18.62-desos', release, '6.18.64-desos'])
+        cli = subprocess.run(['python3', str(ROOT / 'kernel/kernel_tools.py'), 'release'], capture_output=True, text=True)
+        self.assertEqual((cli.returncode, cli.stdout), (0, release + '\n'), cli.stderr)
+        for bad in ('-desos2', '.2', '.x-desos', '-generic'):
+            with self.subTest(localversion=bad), self.assertRaises(ValueError):
+                self.mod.kernel_release(dict(pin, localversion=bad))
+        script = (ROOT / 'kernel/build.sh').read_text()
+        self.assertNotIn('6.18.62-desos', script, 'the release must come from the pin')
+
+    def test_provenance_refuses_a_kernel_of_another_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = pathlib.Path(temporary)
+            build = work / 'build'
+            (build / 'include/config').mkdir(parents=True)
+            config = '\n'.join(f'CONFIG_{key}={value}' for key, value in self.mod.required_config().items()) + '\n'
+            (build / '.config').write_text(config)
+            (build / 'include/config/kernel.release').write_text('6.18.62-desos\n')
+            (work / 'baseline.config').write_text(config)
+            packages = work / 'packages'
+            packages.mkdir()
+            result = subprocess.run(['python3', str(ROOT / 'kernel/kernel_tools.py'), 'provenance', '--work', str(work), '--baseline', str(work / 'baseline.config'), '--packages', str(packages), '--build-jobs', '2'], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('not the pinned', result.stderr)
+            self.assertFalse((packages / 'kernel-provenance.json').exists())
+
     def test_source_filter_preserves_safe_link_spelling_and_refuses_escape(self):
         import tarfile
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,7 +143,7 @@ class KernelContract(unittest.TestCase):
             (build / 'include/config').mkdir(parents=True)
             config = '\n'.join(f'CONFIG_{key}={value}' for key, value in self.mod.required_config().items()) + '\n'
             (build / '.config').write_text(config)
-            (build / 'include/config/kernel.release').write_text('6.18.62-desos\n')
+            (build / 'include/config/kernel.release').write_text(self.mod.kernel_release() + '\n')
             (work / 'baseline.config').write_text(config)
             (work / 'source-provenance.json').write_text('{"version":"6.18.62"}')
             for name in ('signature-status.txt', 'signature-log.txt'):

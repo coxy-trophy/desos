@@ -1,7 +1,7 @@
 # DesOS preview kernel
 
-This recipe builds official, unmodified Linux **6.18.62** as
-`6.18.62-desos`, Debian package version `6.18.62-1desos2`. It never installs a
+This recipe builds official, unmodified Linux **6.18.62** as kernel release
+`6.18.62.2-desos`, Debian package version `6.18.62-1desos2`. It never installs a
 kernel or changes a bootloader. It builds on DesOS itself, as an ordinary user:
 compilation is refused without `--build`, on anything but DesOS (`ID=desos`), and
 as root. No other distribution's machine or worker VM is involved.
@@ -153,11 +153,11 @@ required-config guard passes.
 
 All deliverable kernel artifacts are in **`WORK/packages/`**:
 
-- `linux-image-6.18.62-desos_6.18.62-1desos2_amd64.deb`
-- `linux-headers-6.18.62-desos_6.18.62-1desos2_amd64.deb`
+- `linux-image-6.18.62.2-desos_6.18.62-1desos2_amd64.deb`
+- `linux-headers-6.18.62.2-desos_6.18.62-1desos2_amd64.deb`
 - Any additional upstream-produced `.deb`, e.g. `linux-libc-dev` (not needed to
   install the boot kernel; do not replace the base libc headers unnecessarily).
-- `kernel-provenance.json`, final `config-6.18.62-desos`, `baseline.config`,
+- `kernel-provenance.json`, final `config-6.18.62.2-desos`, `baseline.config`,
   `source-pin.json`, signature status/log and `SHA256SUMS`.
 
 The provenance contains public hashes, tool versions, fixed build identity and
@@ -166,13 +166,36 @@ signing material. The image builder should authenticate its local repository
 metadata separately and consume the image/headers packages by exact version.
 The script does not run `dpkg -i`, initramfs generation or GRUB configuration.
 
+## Kernel release names
+
+The kernel release (`uname -r`) is the upstream version plus the pin's
+`localversion`; `python3 kernel/kernel_tools.py release` prints it. The first
+DesOS build, `1desos1`, was `6.18.62-desos`. A rebuild of the same upstream
+version with a changed configuration gets a new release by raising `.N`:
+`1desos2` (Binder) is `6.18.62.2-desos`, the next config-only rebuild would be
+`6.18.62.3-desos`. The `.N` form is deliberate:
+
+- A new release name means new package names and new files in `/boot` and
+  `/lib/modules`, so the rebuild installs **beside** the previous kernel instead
+  of overwriting it, and the previous kernel stays as the fallback.
+- It keeps the `-desos` suffix that the boot hooks and tools glob for
+  (`vmlinuz-*-desos`).
+- `sort -V` puts it above `6.18.62-desos` and below the next upstream release
+  (`6.18.64-desos`), so the GRUB hook below selects it. A Ubuntu-style
+  `6.18.62-2-desos` would sort *below* `6.18.62-desos` and never become the
+  default.
+
+A new upstream version resets the localversion to `-desos`. The build, the
+metapackages, the image's evidence file names and the ISO recipe all read the
+release from `source-pin.json`.
+
 ## Metapackages and kernel upgrades
 
 The packages above are named by version, so apt never replaces one with a
 newer one. `image/kernel_metapackage.py` builds `linux-image-desos` and
 `linux-headers-desos` (no root, deterministic, a JSON record beside each
 `.deb`), versioned like the kernel package and depending on exactly
-`linux-image-<version>-desos (= <package_version>)` from `source-pin.json`.
+`linux-image-<release> (= <package_version>)` from `source-pin.json`.
 The image installs the kernel through them. After a repin and rebuild, the
 new metapackages published in the DesOS origin make `apt upgrade` install the
 new kernel beside the old one; the GRUB hook

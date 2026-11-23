@@ -96,12 +96,12 @@ python3 image/release_package.py build --output /abs/desos-packages     # desos-
 python3 image/verify_package.py build --output /abs/desos-packages      # desos-verify
 python3 image/kernel_metapackage.py build --output /abs/kernel-meta     # linux-image-desos, linux-headers-desos
 python3 image/component_repo.py \
-  --deb-input /abs/desktop-debs --deb-input /abs/kernel/linux-image-6.18.62-desos_6.18.62-1desos2_amd64.deb \
-  --deb-input /abs/kernel/linux-headers-6.18.62-desos_6.18.62-1desos2_amd64.deb \
+  --deb-input /abs/desktop-debs --deb-input /abs/kernel/linux-image-6.18.62.2-desos_6.18.62-1desos2_amd64.deb \
+  --deb-input /abs/kernel/linux-headers-6.18.62.2-desos_6.18.62-1desos2_amd64.deb \
   --deb-input /abs/kernel-meta --deb-input /abs/desos-packages \
   --evidence /abs/kernel/kernel-provenance.json --evidence /abs/kernel/source-pin.json \
   --evidence /abs/kernel/signature-status.txt --evidence /abs/kernel/signature-log.txt \
-  --evidence /abs/kernel/config-6.18.62-desos --evidence /abs/kernel/baseline.config \
+  --evidence /abs/kernel/config-6.18.62.2-desos --evidence /abs/kernel/baseline.config \
   --evidence image/desktop-pin.json \
   --output /abs/component-repository --gpg-home /abs/dedicated-gnupg --key-fingerprint FULL_FINGERPRINT
 ```

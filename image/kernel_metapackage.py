@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the DesOS kernel metapackages without root or signing keys.
 
-The upstream kernel packages are named by version (linux-image-6.18.62-desos),
+The upstream kernel packages are named by release (linux-image-6.18.62.2-desos),
 so apt can never replace one with a newer one. `linux-image-desos` and
 `linux-headers-desos` are empty packages that depend on the exact current
 versioned packages; publishing a newer pair in the DesOS apt origin is what
@@ -40,7 +40,7 @@ def kernel_identity(pin=PIN):
     data = json.loads(Path(pin).read_text(encoding='utf-8'))
     version, local, package = data['version'], data['localversion'], data['package_version']
     if not (isinstance(version, str) and re.fullmatch(r'[0-9]+(\.[0-9]+){1,2}(-rc[0-9]+)?', version)
-            and isinstance(local, str) and re.fullmatch(r'-[a-z0-9]+', local)
+            and isinstance(local, str) and re.fullmatch(r'(\.[0-9]+)?-[a-z0-9]+', local)
             and isinstance(package, str) and debpackage.PACKAGE_VERSION.fullmatch(package)
             and package.startswith(version + '-')):
         raise ValueError('Kernel pin has an unexpected version, localversion or package_version')

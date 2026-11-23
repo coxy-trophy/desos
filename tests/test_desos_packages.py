@@ -88,13 +88,18 @@ class KernelMetapackageTests(unittest.TestCase):
 
     def test_a_newer_pin_gives_a_higher_version_that_follows_the_new_kernel(self):
         pin = Path(self.temp.name) / 'pin.json'
-        pin.write_text(json.dumps(dict(self.pin, version='6.18.70', package_version='6.18.70-1desos1')))
+        pin.write_text(json.dumps(dict(self.pin, version='6.18.70', localversion='-desos', package_version='6.18.70-1desos1')))
         self.assertEqual(kernel_metapackage.names(pin), ['linux-image-desos=6.18.70-1desos1', 'linux-headers-desos=6.18.70-1desos1'])
         result = kernel_metapackage.build(Path(self.temp.name) / 'next', pin)
         control = fields(result['package_paths'][0])
         self.assertEqual(control['Depends'], 'linux-image-6.18.70-desos (= 6.18.70-1desos1)')
         subprocess.run(['dpkg', '--compare-versions', control['Version'], 'gt', self.pin['package_version']], check=True)
+        # A config-only rebuild keeps the upstream version and raises the .N release.
+        pin.write_text(json.dumps(dict(self.pin, localversion='.3-desos', package_version='6.18.62-1desos3')))
+        control = fields(kernel_metapackage.build(Path(self.temp.name) / 'rebuild', pin)['package_paths'][0])
+        self.assertEqual(control['Depends'], 'linux-image-6.18.62.3-desos (= 6.18.62-1desos3)')
         for broken in (dict(self.pin, package_version='7.0-1'), dict(self.pin, localversion='desos; rm'),
+                       dict(self.pin, localversion='.x-desos'), dict(self.pin, localversion='.2'),
                        dict(self.pin, version='6.18.62 '), {k: v for k, v in self.pin.items() if k != 'source_date_epoch'}):
             pin.write_text(json.dumps(broken))
             with self.assertRaises((ValueError, KeyError)):

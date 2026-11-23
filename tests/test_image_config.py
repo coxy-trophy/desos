@@ -76,6 +76,7 @@ class ImageConfigurationTests(unittest.TestCase):
         import fnmatch
         for name in ('des-ui', 'des-ui-greeter', 'des-ui-music', 'des-ui-plymouth', 'desos-release', 'desos-verify',
                      'linux-image-6.18.62-desos', 'linux-headers-6.18.62-desos',
+                     'linux-image-6.18.62.2-desos', 'linux-headers-6.18.62.2-desos',
                      'linux-image-desos', 'linux-headers-desos'):
             self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns), name)
         for name in ('linux-image-7.0.0-14-generic', 'linux-generic', 'ufw', 'calamares', 'desktop-base'):
@@ -148,6 +149,18 @@ class ImageConfigurationTests(unittest.TestCase):
             hook = self.root / 'etc/kernel' / stage / 'zzzz-desos-select-kernel'
             self.assertIn('exec /usr/lib/desos/select-upstream-kernel', hook.read_text())
             self.assertGreater(hook.name, 'zz-update-grub')
+
+    def test_a_config_only_rebuild_is_booted_and_keeps_the_previous_kernel(self):
+        # 6.18.62.2-desos (same upstream, new config) installs beside 6.18.62-desos
+        # and becomes the default; the previous kernel stays in the menu as fallback.
+        done, chosen = self.select(['6.18.62-desos', '6.18.62.2-desos'])
+        self.assertEqual((done.returncode, chosen), (0, 'gnulinux-advanced-UUID>gnulinux-6.18.62.2-desos-advanced-UUID'), done.stderr)
+        # A later upstream release still sorts above both.
+        done, chosen = self.select(['6.18.62-desos', '6.18.62.2-desos', '6.18.64-desos'])
+        self.assertEqual(chosen, 'gnulinux-advanced-UUID>gnulinux-6.18.64-desos-advanced-UUID')
+        # Removing the rebuild re-selects the original.
+        done, chosen = self.select(['6.18.62-desos'])
+        self.assertEqual(chosen, 'gnulinux-advanced-UUID>gnulinux-6.18.62-desos-advanced-UUID')
 
     def test_kernel_hook_prefers_the_top_entry_when_it_starts_the_desos_kernel(self):
         # GRUB_TOP_LEVEL put the DesOS kernel on the first line: boot that line.

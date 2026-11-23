@@ -13,7 +13,9 @@ bash /opt/desos-build/recipe/image/build-iso.sh \
 The clean rootfs must already identify as `ID=desos`, contain the desktop,
 Calamares launcher, Casper and initramfs-tools, and provide:
 
-- `/boot/vmlinuz-6.18.62-desos` with matching `/lib/modules/6.18.62-desos`.
+- `/boot/vmlinuz-RELEASE` with matching `/lib/modules/RELEASE`, where RELEASE is
+  the pinned kernel release (`python3 kernel/kernel_tools.py release`, currently
+  `6.18.62.2-desos`). Other DesOS kernels may be present; the pinned one is used.
 - No Ubuntu `/boot/vmlinuz-*-generic`: one in the rootfs is refused, so the ISO
   boots only the DesOS kernel.
 

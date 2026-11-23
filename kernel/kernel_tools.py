@@ -63,7 +63,26 @@ def check_signature_status(status, allowed):
     return valid[0]
 
 
-def required_config():
+def load_pin():
+    return json.loads((HERE / 'source-pin.json').read_text())
+
+
+def kernel_release(pin=None):
+    """The kernel release (uname -r): the pinned version plus localversion.
+
+    A rebuild of the same upstream version with a changed config raises the .N
+    in the localversion (6.18.62.2-desos). The rebuilt kernel then installs
+    beside the previous one, keeps the -desos suffix the boot hooks glob for,
+    and sorts above it under sort -V, so the previous kernel stays as fallback.
+    """
+    pin = load_pin() if pin is None else pin
+    local = pin['localversion']
+    if not re.fullmatch(r'(\.[0-9]+)?-desos', local):
+        raise ValueError('localversion must be -desos or .N-desos: ' + local)
+    return pin['version'] + local
+
+
+def required_config(pin=None):
     # Merge into a full Ubuntu generic config, never localmodconfig.
     # Binder is built in: upstream cannot build it as a module (Ubuntu's
     # binder_linux module needs Ubuntu's source patch), and Android containers
@@ -88,7 +107,9 @@ def required_config():
     SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI'''.split()
     values = {key: 'y' for key in builtins}
     values.update({key: 'm' for key in modules})
-    values.update({'LOCALVERSION': '"-desos"', 'LOCALVERSION_AUTO': 'n',
+    pin = load_pin() if pin is None else pin
+    kernel_release(pin)
+    values.update({'LOCALVERSION': '"%s"' % pin['localversion'], 'LOCALVERSION_AUTO': 'n',
                    'DEBUG_INFO_NONE': 'y', 'DEBUG_INFO': 'n', 'DEBUG_INFO_BTF': 'n',
                    'DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT': 'n', 'DEBUG_INFO_DWARF4': 'n', 'DEBUG_INFO_DWARF5': 'n',
                    'RUST': 'n', 'SYSTEM_TRUSTED_KEYS': '""',
@@ -290,7 +311,7 @@ def verify(work, pin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['fetch', 'verify', 'extract', 'configure', 'check-config', 'verify-tree', 'provenance', 'check-packages', 'build-jobs'])
+    parser.add_argument('action', choices=['fetch', 'verify', 'extract', 'configure', 'check-config', 'verify-tree', 'provenance', 'check-packages', 'build-jobs', 'release'])
     parser.add_argument('--work', type=Path)
     parser.add_argument('--source', type=Path)
     parser.add_argument('--build', type=Path)
@@ -305,6 +326,9 @@ def main():
             parser.error(str(error))
     if args.action == 'build-jobs':
         print(jobs)
+        return
+    if args.action == 'release':
+        print(kernel_release())
         return
     if not args.work:
         parser.error('--work required')
@@ -343,8 +367,11 @@ def main():
             parser.error('provenance requires --baseline and --packages')
         check_config(build / '.config')
         check_packages(args.packages)
+        release = (build / 'include/config/kernel.release').read_text().strip()
+        if release != kernel_release(pin):
+            parser.error(f'built kernel release {release} is not the pinned {kernel_release(pin)}')
         evidence = json.loads((work / 'source-provenance.json').read_text())
-        evidence.update({'package_version': pin['package_version'], 'kernel_release': (build / 'include/config/kernel.release').read_text().strip(),
+        evidence.update({'package_version': pin['package_version'], 'kernel_release': release,
                          'config_sha256': digest(build / '.config'), 'baseline_config_sha256': digest(args.baseline),
                          'source_date_epoch': pin['source_date_epoch'], 'build_user': 'desos', 'build_host': 'desos-builder',
                          'build_jobs': jobs, 'config_recipe_sha256': digest(HERE / 'kernel_tools.py'),
@@ -352,7 +379,7 @@ def main():
                          'packages': {p.name: digest(p) for p in sorted(args.packages.glob('*.deb'))},
                          'toolchain': {tool: subprocess.run([tool, '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0] for tool in ['gcc', 'ld', 'make', 'dpkg-deb']}})
         write_json(args.packages / 'kernel-provenance.json', evidence)
-        shutil.copyfile(build / '.config', args.packages / 'config-6.18.62-desos')
+        shutil.copyfile(build / '.config', args.packages / ('config-' + release))
         shutil.copyfile(args.baseline, args.packages / 'baseline.config')
         shutil.copyfile(HERE / 'source-pin.json', args.packages / 'source-pin.json')
         shutil.copyfile(work / 'signature-status.txt', args.packages / 'signature-status.txt')
