@@ -2,8 +2,8 @@
 
 The installer is the stock Ubuntu Calamares 3.3.14 (Qt 6) with DesOS branding.
 Its one job is to turn an explicitly chosen disk into someone's own desktop.
-Calamares owns every form, validation, the disk summary and the final
-confirmation. Branding paints them and adds three things of its own: a step
+Calamares presents the forms and summary. The automatic disk job confirms
+the exact target and layout immediately before claiming it. Branding adds a step
 rail, a slideshow to read while files copy, and a welcome picture.
 
 **Status: unverified.** Calamares, Qt and qmllint are not on the development
@@ -180,21 +180,25 @@ DesOS's own (design: the installer flow canvas, "Disk, step 2").
   file system (btrfs with undo, the default, or ext4), swap (none, a small
   partition, or one the size of RAM for hibernation) and a separate /home
   partition with a size. A bar shows the disk now and after, and one amber
-  line says which disk is erased when Install is pressed (Calamares's summary
+  line says which disk will be erased after confirmation (Calamares's summary
   page lists only its own pages, so it does not mention the disk). It writes
   only `/run/desos-installer/choice.json`: QML can read Calamares's global
   storage in 3.3.14 but not write it (`insert` is not callable), and a
   synchronous file write left the file empty, so the write is asynchronous
   (both found in the first VM runs). The launcher removes any old choice at
   start and sets `QML_XHR_ALLOW_FILE_WRITE`.
-- `desosdisk` runs where Calamares's partition job ran. It reads the disks
-  again, refuses any disk the probe would not offer (the live USB, read-only
-  or too small), makes the plan with `modules/desosdisk/plan.py`, writes it
-  with sfdisk and mkfs, and describes the result in the partition module's
-  own format for mount, fstab, bootloader and grubcfg. Ubuntu's bootloader job
-  runs unchanged through `modules/desosbootloader`, because the packaged one
-  declares that it needs the partition module and Calamares refuses to start
-  without it.
+- The page records the chosen device path and the kernel's disk sequence
+  number. The disk job freezes the proposed layout, shows one final native
+  confirmation with the model, size, path and partitions, and defaults to
+  Cancel. It checks the frozen target when it claims the disk exclusively.
+  Mounted filesystems, active swap and disks held by other block devices make
+  the target unavailable. Partition tools write through a temporary loop
+  device backed by the open disk descriptor. A newly connected disk cannot
+  inherit those writes. The job rescans the physical disk, compares each
+  filesystem UUID with the one it created, and keeps the original disk and
+  private loop device open through mounting, copying and bootloader installation.
+  The final job releases both after unmount. The bootloader adapter records the
+  physical hardware ID (BIOS) or ESP UUID (EFI) for future GRUB package updates.
 
 The sizes are computed in Python and drawn in QML from the same constants; a
 test keeps them equal. Every layout the planner can make is tested
@@ -260,7 +264,7 @@ python3-cairo on the build host only.
 
 - The disk page selects the first usable disk and the recommended plan, so
   nobody has to partition by hand, but nothing is written before the summary
-  and Calamares's final confirmation, which stay. The live USB, read-only
+  and the final disk-specific confirmation. The live USB, read-only
   disks and disks too small for DesOS are shown and never offered, and the
   install job checks the disk again before writing.
 - Automatic login stays unavailable.

@@ -1134,16 +1134,9 @@ class Verifier:
                             'after this image was built; the image\'s signed evidence covers %s only, and apt, not this '
                             'tool, checked the newer package' % (running, package, provenance['kernel_release']),
                             running=running, flavour='desos-update', package=package, expected=provenance['kernel_release'])
-        if package and not any(e['package'] == package for e in self.manifest['packages']):
-            self.state['kernel'] = 'ubuntu-compatibility'
-            self.compat_package = package
-            return self.add('kernel.release', UNKNOWN, 'booted the Ubuntu compatibility kernel %s (package %s); it is supplied '
-                            'and updated by Ubuntu and is outside the DesOS provenance record, which covers %s'
-                            % (running, package, provenance['kernel_release']), running=running,
-                            flavour='ubuntu-compatibility', package=package, expected=provenance['kernel_release'])
         self.state['kernel'] = 'other'
-        self.add('kernel.release', FAIL, 'running kernel %s is neither the DesOS kernel %s nor an installed Ubuntu kernel package'
-                 % (running, provenance['kernel_release']), running=running, flavour='other')
+        self.add('kernel.release', FAIL, 'running kernel %s is outside the DesOS boot policy'
+                 % running, running=running, flavour='other', expected=provenance['kernel_release'])
 
     def safe_installed(self, name):
         try:
@@ -1172,11 +1165,8 @@ class Verifier:
 
     def check_kernel_image(self):
         release = getattr(self, 'kernel_target', None)
-        compat = getattr(self, 'compat_package', None) if self.state['kernel'] == 'ubuntu-compatibility' else None
-        if release is None and compat is None:
+        if release is None:
             return self.add('kernel.image', UNKNOWN, 'no kernel release that the DesOS evidence covers is in use')
-        if compat:
-            release = self.state['kernel_release']
         relative = 'boot/vmlinuz-' + release
         observed = {}
         try:
@@ -1192,13 +1182,6 @@ class Verifier:
             return self.add('kernel.image', UNKNOWN, 'the kernel image could not be read: %s' % error)
         details = {'sha256': {k: v[0] for k, v in observed.items()}}
         scope = 'what was loaded into memory cannot be observed from here; this is the file the boot loader is given'
-        if compat:
-            recorded = self.recorded_md5(compat, relative)
-            if recorded and any(v[1] != recorded for v in observed.values()):
-                return self.add('kernel.image', FAIL, 'Ubuntu kernel image %s differs from dpkg\'s record for %s' % (relative, compat),
-                                method='dpkg-md5', **details)
-            return self.add('kernel.image', UNKNOWN, 'Ubuntu compatibility kernel image is not covered by DesOS evidence%s'
-                            % ('; it matches dpkg\'s own (weak) MD5 record' if recorded else ''), method='dpkg-md5', **details)
         entry = self.image_entry(self.provenance)
         listed, problem = (None, None) if self.full else self.signed_list(entry)
         if problem:
@@ -1244,10 +1227,7 @@ class Verifier:
     def check_kernel_config(self):
         release = getattr(self, 'kernel_target', None)
         if release is None:
-            reason = ('the Ubuntu compatibility kernel uses Ubuntu\'s configuration, which DesOS evidence does not cover'
-                      if self.state['kernel'] == 'ubuntu-compatibility' else
-                      'no kernel release that the DesOS evidence covers is in use')
-            return self.add('kernel.config', UNKNOWN, reason)
+            return self.add('kernel.config', UNKNOWN, 'no kernel release that the DesOS evidence covers is in use')
         expected = self.provenance.get('config_sha256')
         sources = {'/boot/config-' + release: self.cfg.path('boot') / ('config-' + release),
                    'shipped evidence config-' + release: self.cfg.path('evidence') / ('config-' + release)}
@@ -1505,10 +1485,6 @@ def summarize(result):
         bad = first(FAIL)
         text = 'DesOS integrity check FAILED (%d of %d %s checks): %s: %s' % (
             counts[FAIL], total, mode, bad['id'], bad['reason'])
-    elif result['state'].get('kernel') == 'ubuntu-compatibility':
-        text = 'DesOS consistent with its signed evidence (%d of %d %s checks passed); running the Ubuntu ' \
-               'compatibility kernel %s, which that evidence does not cover' % (
-                   counts[PASS], total, mode, result['state'].get('kernel_release'))
     elif result['overall'] == UNKNOWN:
         item = first(UNKNOWN)
         text = 'DesOS partly verified (%d of %d %s checks passed, %d unknown): %s: %s' % (

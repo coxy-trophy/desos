@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+for unit in desos-undo-boot-start.service desos-undo-boot-good.service desos-undo-prune.timer; do
+    deb-systemd-helper unmask "$unit"
+    if deb-systemd-helper was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit"
+    else
+        deb-systemd-helper update-state "$unit"
+    fi
+done
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+# A live medium and a fresh image chroot do not have a mounted snapshot store.
+# Do not launch the boot-count or boot-good units during an upgrade.
+if [ -s /boot/grub/grub.cfg ] && mountpoint -q /.snapshots; then
+    /usr/sbin/desos-undo grub-refresh
+    if command -v update-grub >/dev/null; then update-grub; fi
+fi

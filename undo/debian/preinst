@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+# Adopt the unit enablement choices of an existing, unpackaged DesOS install.
+# update-state records the expected links and does not create any of them.
+root=${DPKG_ROOT:-}
+if [ "$1" = install ] && [ -x "$root/usr/sbin/desos-undo" ]; then
+    for unit in desos-undo-boot-start.service desos-undo-boot-good.service desos-undo-prune.timer; do
+        if [ -f "$root/usr/lib/systemd/system/$unit" ]; then
+            deb-systemd-helper update-state "$unit"
+        fi
+    done
+fi

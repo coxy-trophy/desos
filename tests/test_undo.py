@@ -104,7 +104,7 @@ class SnapshotTests(Base):
         self.assertEqual((exit_code, result['ok'], result['command'], result['schema']), (0, True, 'snapshot', 1))
         info = result['data']['snapshot']
         self.assertEqual((info['id'], info['kind'], info['kernel']), (1, 'manual', '6.18.62-desos'))
-        self.assertEqual(info['boot']['kernels'], ['6.18.62-desos', '7.0.0-12-generic'])
+        self.assertEqual(info['boot']['kernels'], ['6.18.62-desos'])
         self.assertIn(['btrfs', 'subvolume', 'snapshot', '-r', str(self.m.root), str(self.m.root / '.snapshots/1/snapshot')], self.m.calls)
         self.m.json('snapshot', '--reason', 'second')
         listed = self.m.json('list')[1]['data']['snapshots']
@@ -316,6 +316,11 @@ class RollbackTests(Base):
         original = desos_undo.exchange
         desos_undo.exchange = lambda left, right: False
         self.addCleanup(setattr, desos_undo, 'exchange', original)
+        code, result = self.m.json('rollback', '1')
+        self.assertEqual((code, result['code']), (1, 'atomic-switch-failed'))
+        self.assertEqual((self.m.top / '@/etc/app.conf').read_text(), 'broken')
+        self.assertEqual((self.m.top / '@snapshots/2/snapshot/etc/app.conf').read_text(), 'broken')
+        desos_undo.exchange = original
         self.assertEqual(self.m.json('rollback', '1')[0], 0)
         self.assertEqual((self.m.top / '@/etc/app.conf').read_text(), 'working')
         self.assertEqual((self.m.top / '@.desos-undo-old-2/etc/app.conf').read_text(), 'broken')
@@ -391,7 +396,8 @@ class PruneTests(Base):
 class ComponentTests(unittest.TestCase):
     def test_manifest_follows_the_component_convention(self):
         manifest = json.loads((UNDO / 'component.json').read_text())
-        self.assertEqual(set(manifest), {'name', 'packages', 'enable_units', 'notes'})
+        self.assertEqual(set(manifest), {'name', 'package', 'packages', 'enable_units', 'notes'})
+        self.assertEqual(manifest['package'], 'desos-undo')
         self.assertEqual(manifest['name'], 'undo')
         self.assertIn('btrfs-progs', manifest['packages'])
         for unit in manifest['enable_units']:

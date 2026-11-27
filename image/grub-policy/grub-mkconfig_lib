@@ -1,0 +1,25 @@
+# Stock generators source this file through the pkgdatadir grub-mkconfig
+# exports to them. Restore the real directory for fonts, helpers and children.
+pkgdatadir=/usr/share/grub
+. "$pkgdatadir/grub-mkconfig_lib"
+case "${0##*/}" in
+    10_linux|20_linux_xen)
+        grub_file_is_not_garbage() {
+            case "$1" in
+                /boot/xen*)
+                    # Xen asks the same predicate about its hypervisors.
+                    case "$1" in *.sig|*.dpkg-*|*.rpmnew|*.rpmsave) return 1 ;; esac
+                    [ "${0##*/}" = 20_linux_xen ] && [ -f "$1" ]
+                    return ;;
+            esac
+            for desos_release in $DESOS_GRUB_RELEASES; do
+                if [ "$1" = "/boot/vmlinuz-$desos_release" ]; then
+                    desos_initrd=/boot/initrd.img-$desos_release
+                    [ -f "$1" ] && [ -s "$1" ] && [ ! -L "$1" ] &&
+                        [ -f "$desos_initrd" ] && [ -s "$desos_initrd" ] && [ ! -L "$desos_initrd" ]
+                    return
+                fi
+            done
+            return 1
+        } ;;
+esac

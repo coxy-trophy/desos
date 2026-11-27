@@ -46,16 +46,18 @@ class IsoRecipeTests(unittest.TestCase):
             (root / 'lib/modules').mkdir(parents=True)
             pinned = self.recipe.UPSTREAM
             # The pinned kernel next to an earlier DesOS kernel: the pinned one is used.
-            versions = [pinned, '6.18.62-desos', '99.0-unrelated']
+            versions = [pinned, '6.18.62-desos']
             for version in versions:
                 (root / f'boot/vmlinuz-{version}').write_bytes(b'kernel')
                 (root / f'lib/modules/{version}').mkdir()
             self.assertEqual(self.recipe.select_kernels(root), {'upstream': pinned})
-            # A Ubuntu kernel left in the image is refused, not quietly shipped.
-            (root / 'boot/vmlinuz-7.0.0-38-generic').write_bytes(b'kernel')
-            with self.assertRaisesRegex(ValueError, 'Ubuntu kernel'):
-                self.recipe.select_kernels(root)
-            (root / 'boot/vmlinuz-7.0.0-38-generic').unlink()
+            for flavour in ('generic', 'lowlatency', 'cloud', 'unrelated'):
+                with self.subTest(flavour=flavour):
+                    foreign = root / ('boot/vmlinuz-7.0.0-38-' + flavour)
+                    foreign.write_bytes(b'kernel')
+                    with self.assertRaisesRegex(ValueError, 'Non-DesOS kernel'):
+                        self.recipe.select_kernels(root)
+                    foreign.unlink()
             # Only the earlier kernel: the pinned one is missing, so the image is refused.
             (root / f'boot/vmlinuz-{pinned}').unlink()
             with self.assertRaisesRegex(ValueError, 'absent'):

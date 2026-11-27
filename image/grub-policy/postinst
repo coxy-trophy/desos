@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+# Update a configured installation now. In a new image the installer
+# generates its first grub.cfg after installing the bootloader.
+if [ "$1" = configure ] && [ -f /boot/grub/grub.cfg ]; then
+    update-grub
+    /usr/lib/desos/select-upstream-kernel
+fi

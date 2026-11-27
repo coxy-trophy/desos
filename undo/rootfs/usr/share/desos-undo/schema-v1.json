@@ -674,6 +674,7 @@
           "type": "object",
           "properties": {
             "kernels": {
+              "description": "Eligible DesOS kernel releases with a matching initrd in this snapshot. Older metadata may include other releases. Recovery rechecks the actual files.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -810,6 +811,18 @@
         },
         "automatic": {
           "type": "boolean"
+        },
+        "previous_root_id": {
+          "type": ["integer", "null"],
+          "description": "Btrfs ID of the replaced root, or null when rescuing a missing root."
+        },
+        "root_id": {
+          "type": "integer",
+          "description": "Btrfs ID of the installed writable root."
+        },
+        "stage_id": {
+          "type": "integer",
+          "description": "Reserved staging number used when restoring a missing root."
         },
         "grub_modules": {
           "type": "array",

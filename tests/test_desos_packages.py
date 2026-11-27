@@ -42,21 +42,28 @@ class KernelMetapackageTests(unittest.TestCase):
     def test_each_metapackage_depends_on_exactly_the_pinned_versioned_package(self):
         version = self.pin['package_version']
         release = self.pin['version'] + self.pin['localversion']
+        meta = version + '+meta1'
         self.assertEqual(sorted(path.name for path in self.output.iterdir()), sorted(
-            'linux-%s-desos_%s_amd64.%s' % (kind, version, suffix) for kind in ('image', 'headers') for suffix in ('deb', 'json')))
+            'linux-%s-desos_%s_amd64.%s' % (kind, meta, suffix) for kind in ('image', 'headers') for suffix in ('deb', 'json')))
         for kind in ('image', 'headers'):
-            deb = self.output / ('linux-%s-desos_%s_amd64.deb' % (kind, version))
+            deb = self.output / ('linux-%s-desos_%s_amd64.deb' % (kind, meta))
             control = fields(deb)
             self.assertEqual(control['Package'], 'linux-%s-desos' % kind)
-            self.assertEqual(control['Version'], version)
+            self.assertEqual(control['Version'], meta)
             self.assertEqual(control['Architecture'], 'amd64')
             self.assertEqual(control['Depends'], 'linux-%s-%s (= %s)' % (kind, release, version))
-            # No kernel, no maintainer scripts: only a note saying what it is.
-            self.assertEqual(list(payload(deb)), ['usr/share/doc/linux-%s-desos/README' % kind])
+            files = payload(deb)
+            if kind == 'headers':
+                self.assertEqual(list(files), ['usr/share/doc/linux-headers-desos/README'])
+            else:
+                from image.configure import kernel_menu_files
+                for path, (text, mode) in kernel_menu_files().items():
+                    self.assertEqual(files[path], (text.encode(), mode, 0, 0))
+                self.assertFalse(any(path.startswith('boot/') for path in files))
             scripts = subprocess.check_output(['dpkg-deb', '--ctrl-tarfile', str(deb)])
             with tarfile.open(fileobj=io.BytesIO(scripts), mode='r:') as archive:
-                self.assertEqual(sorted(name.lstrip('./') for name in archive.getnames() if name.lstrip('./')),
-                                 ['control', 'md5sums'])
+                expected = ['control', 'md5sums'] if kind == 'headers' else ['conffiles', 'control', 'md5sums', 'postinst']
+                self.assertEqual(sorted(name.lstrip('./') for name in archive.getnames() if name.lstrip('./')), expected)
             record = json.loads(deb.with_suffix('.json').read_text())
             self.assertEqual(record['sha256'], hashlib.sha256(deb.read_bytes()).hexdigest())
             self.assertEqual(record['depends'], {'package': 'linux-%s-%s' % (kind, release), 'version': version})
@@ -85,6 +92,15 @@ class KernelMetapackageTests(unittest.TestCase):
         for unsafe in (Path('/'), Path('relative'), Path('/usr/bin')):
             with self.assertRaises(ValueError):
                 kernel_metapackage.build(unsafe)
+
+    def test_policy_can_upgrade_the_original_shipped_kernel_without_replacing_it(self):
+        pin = Path(self.temp.name) / 'original-pin.json'
+        pin.write_text(json.dumps(dict(self.pin, localversion='-desos', package_version='6.18.62-1desos1')))
+        result = kernel_metapackage.build(Path(self.temp.name) / 'original-meta', pin)
+        control = fields(result['package_paths'][0])
+        self.assertEqual(control['Version'], '6.18.62-1desos1+meta1')
+        self.assertEqual(control['Depends'], 'linux-image-6.18.62-desos (= 6.18.62-1desos1)')
+        self.assertIn('etc/default/grub.d/99-desos-kernels.cfg', payload(result['package_paths'][0]))
 
     def test_a_newer_pin_gives_a_higher_version_that_follows_the_new_kernel(self):
         pin = Path(self.temp.name) / 'pin.json'
@@ -154,7 +170,7 @@ class VerifyPackageTests(unittest.TestCase):
         for unit in component.units:
             self.assertIn('usr/lib/systemd/system/' + unit, payload(self.deb))
         done = subprocess.run(['python3', str(REPO / 'image/components.py'), 'packaged'], capture_output=True, text=True, check=True)
-        self.assertEqual(done.stdout.split(), ['desos-verify'])
+        self.assertEqual(set(done.stdout.split()), {'desos-verify', 'desos-undo'})
         packages = subprocess.run(['python3', str(REPO / 'image/components.py'), 'packages'], capture_output=True, text=True, check=True)
         self.assertNotIn('desos-verify', packages.stdout.split())
 

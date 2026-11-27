@@ -9,6 +9,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -35,7 +36,30 @@ def validate_output(output):
     return output
 
 
-def build_deb(fields, payload, epoch):
+def collect_tree(tree, executable):
+    """{relative path: (bytes, mode)}; anything but plain files and directories refuses."""
+    tree = Path(tree)
+    if tree.is_symlink() or not tree.is_dir():
+        raise ValueError('Package source must be a real directory')
+    payload = {}
+    for current, directories, files in os.walk(tree, followlinks=False):
+        directories[:] = sorted(name for name in directories if name != '__pycache__')
+        for name in sorted(directories + files):
+            path = Path(current) / name
+            mode = path.lstat().st_mode
+            if name.endswith('.pyc'):
+                continue
+            if stat.S_ISDIR(mode):
+                continue
+            if not stat.S_ISREG(mode) or path.stat().st_nlink != 1:
+                raise ValueError('Only plain files may be packaged: %s' % path.relative_to(tree))
+            payload[path.relative_to(tree).as_posix()] = (path.read_bytes(), 0o755 if mode & 0o111 else 0o644)
+    if executable not in payload or payload[executable][1] != 0o755:
+        raise ValueError('Missing package executable: ' + executable)
+    return payload
+
+
+def build_deb(fields, payload, epoch, *, control_files=None):
     """Return the bytes of a .deb.
 
     fields: ordered (name, value) control fields; Installed-Size is added.
@@ -60,6 +84,11 @@ def build_deb(fields, payload, epoch):
             path.chmod(mode)
         control = stage / 'DEBIAN'
         control.mkdir(mode=0o755)
+        for name, data in (control_files or {}).items():
+            if name not in ('conffiles', 'preinst', 'postinst', 'prerm', 'postrm'):
+                raise ValueError('Unexpected Debian control file: ' + name)
+            (control / name).write_bytes(data)
+            (control / name).chmod(0o644 if name == 'conffiles' else 0o755)
         size = (sum(len(data) for data, _ in payload.values()) + 1023) // 1024
         lines = []
         for key, value in fields:

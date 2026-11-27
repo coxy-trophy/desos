@@ -1,0 +1,19 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+while read -r driver; do modprobe "$driver" 2>/dev/null; done < /rescue/drivers
+cat <<'HELP'
+DesOS recovery
+  desos-rescue devices
+  desos-rescue inspect DEVICE
+  desos-rescue restore DEVICE SNAPSHOT
+  desos-rescue repair-kernel DEVICE
+  reboot -f
+HELP
+# Keep the recovery prompt alive when an operator exits a shell.
+while :; do
+    sh -i </dev/console >/dev/console 2>&1
+done

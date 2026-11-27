@@ -18,7 +18,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+
+import grub_recovery_policy
 
 SCHEMA = 1
 SNAPSHOTS = '/.snapshots'
@@ -39,7 +42,7 @@ WALK_CAP = 200000
 DEFAULTS = {
     'layout': {'root_subvolume': '@', 'snapshots_subvolume': '@snapshots'},
     'boot': {'failure_threshold': '3', 'good_stable_seconds': '10',
-             'good_timeout_seconds': '600', 'require_session': 'yes',
+             'good_timeout_seconds': '600',
              'menu_entries': '15'},
     'retention': {'keep_pairs': '10', 'keep_manual': '10', 'keep_boot_good': '3',
                   'keep_rollback': '5', 'max_age_days': '0', 'min_free_percent': '10'},
@@ -232,16 +235,29 @@ def write_json(path, value, mode=0o644):
     write_text(path, json.dumps(value, indent=1, sort_keys=True) + '\n', mode)
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def write_text(path, text, mode=0o644):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.tmp')
-    with open(temporary, 'w') as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.chmod(temporary, mode)
-    os.replace(temporary, path)
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
 
 
 @contextlib.contextmanager
@@ -250,7 +266,10 @@ def locked(host):
     directory.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(directory, 0o755)
-    with open(directory / 'lock', 'w') as handle:
+    descriptor = os.open(directory / 'lock', os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY | os.O_CREAT, 0o644)
+    with os.fdopen(descriptor, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise UndoError('The state lock must be a regular file.', 'invalid-state')
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
@@ -316,6 +335,10 @@ def update_env(host, arming, **changes):
 def add_notice(host, kind, message, **extra):
     path = host.path(STATE + '/notices.json')
     notices = read_json(path, [])
+    if kind in ('rollback', 'auto-recovery') and extra.get('undo') is not None:
+        for item in notices:
+            if item.get('kind') == kind and item.get('undo') == extra['undo']:
+                return item
     notice = {'id': max([item['id'] for item in notices], default=0) + 1, 'time': stamp(host),
               'kind': kind, 'message': message, 'acknowledged': False}
     notice.update(extra)
@@ -556,20 +579,28 @@ def next_id(host):
 
 def boot_kernels(tree):
     boot = Path(tree) / 'boot'
-    versions = [path.name[len('vmlinuz-'):] for path in boot.glob('vmlinuz-*')
-                if (boot / ('initrd.img-' + path.name[len('vmlinuz-'):])).exists()]
+    versions = []
+    if Path(tree).is_symlink() or boot.is_symlink():
+        return versions
+    for path in boot.glob('vmlinuz-*-desos'):
+        release = path.name[len('vmlinuz-'):]
+        initrd = boot / ('initrd.img-' + release)
+        if (re.fullmatch(r'[0-9][0-9A-Za-z.+_-]*-desos', release)
+                and all(not item.is_symlink() and item.is_file() and item.stat().st_size
+                        for item in (path, initrd))):
+            versions.append(release)
     return sorted(versions, key=version_key)
 
 
-def preferred_kernel(info):
-    kernels = (info.get('boot') or {}).get('kernels') or []
+def preferred_kernel(host, info):
+    # Reinspect the snapshot. Older metadata included Ubuntu and separate /boot.
+    kernels = boot_kernels(snapshot_tree(host, info['id']))
     if info.get('kernel') in kernels:
         return info['kernel']
-    desos = [version for version in kernels if version.endswith('-desos')]
-    return (desos or kernels or [None])[-1]
+    return kernels[-1] if kernels else None
 
 
-def create_snapshot(host, cfg, kind, reason, source=None, **extra):
+def create_snapshot(host, cfg, kind, reason, source=None, *, menu_uuid=None, **extra):
     identifier = next_id(host)
     directory = snapshot_dir(host, identifier)
     directory.mkdir(parents=True)
@@ -586,7 +617,7 @@ def create_snapshot(host, cfg, kind, reason, source=None, **extra):
             'packages': None, 'planned': None, 'protected': False}
     info.update(extra)
     write_json(directory / 'info.json', info)
-    refresh_grub(host, cfg)
+    refresh_grub(host, cfg, uuid=menu_uuid)
     return info
 
 
@@ -632,17 +663,22 @@ def grub_fragment(host, cfg):
         return '# desos-undo: self-healing boot and the snapshot menu are inactive: %s\n' % reason
     threshold = cfg_int(cfg, 'boot', 'failure_threshold', 1)
     esp = findmnt(host, ESP)
-    writable = bool(esp and esp.get('fstype') == 'vfat' and re.fullmatch(r'[0-9A-Fa-f-]+', esp.get('uuid') or ''))
+    esp_uuid = esp.get('uuid') if esp and esp.get('fstype') == 'vfat' else None
+    return recovery_fragment(root['uuid'], snap_sub, threshold, esp_uuid)
+
+
+def recovery_fragment(uuid, snap_sub, threshold, esp_uuid):
+    writable = bool(re.fullmatch(r'[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}', esp_uuid or ''))
     mode = 'grub-counted' if writable else 'userspace-counted'
     env_path = ESP_ENV if writable else STATE + '/grub/env'
     lines = ['### desos-undo: self-healing boot and snapshot menu',
              '# desos-undo: mode=%s env=%s threshold=%d' % (mode, env_path, threshold),
              'set desos_undo_action=none',
-             'if search --no-floppy --fs-uuid --set=desos_undo_dev %s; then' % root['uuid'],
+             'if search --no-floppy --fs-uuid --set=desos_undo_dev %s; then' % uuid,
              '  set desos_undo_state="(${desos_undo_dev})%s/.desos-undo/grub"' % snap_sub,
              '  set desos_undo_env=""']
     if writable:
-        lines += ['  if search --no-floppy --fs-uuid --set=desos_undo_envdev %s; then' % esp['uuid'],
+        lines += ['  if search --no-floppy --fs-uuid --set=desos_undo_envdev %s; then' % esp_uuid,
                   '    set desos_undo_env="(${desos_undo_envdev})%s"' % ESP_ENV[len(ESP):],
                   '  fi']
     else:
@@ -677,22 +713,144 @@ def grub_fragment(host, cfg):
                   '      fi']
     lines += ['    fi',
               '  fi',
-              '  if [ -s "${desos_undo_state}/snapshots.cfg" ]; then',
-              '    source "${desos_undo_state}/snapshots.cfg"',
+              '  set desos_undo_menu=0',
+              '  set desos_undo_eligible_good=""',
+              '  if [ -s "${desos_undo_state}/native-snapshots.cfg" ]; then',
+              '    source "${desos_undo_state}/native-snapshots.cfg"',
               '  fi',
               '  if [ "${desos_undo_action}" = "heal" ]; then',
-              '    set default="desos-undo-heal"',
-              '    set timeout_style=menu',
-              '    set timeout=10',
+              '    if [ "${undo_good}" = "${desos_undo_eligible_good}" ]; then',
+              '      set default="desos-undo-heal"',
+              '      set timeout_style=menu',
+              '      set timeout=10',
+              '    else',
+              '      set desos_undo_action=menu',
+              '    fi',
               '  fi',
               '  if [ "${desos_undo_action}" = "menu" ]; then',
-              '    set default="desos-undo-snapshots"',
+              '    if [ "${desos_undo_menu}" -ge 1 ]; then',
+              '      set default="desos-undo-snapshots"',
+              '    fi',
               '    set timeout_style=menu',
               '    set timeout=-1',
               '  fi',
               'fi',
               '### end desos-undo']
     return '\n'.join(lines) + '\n'
+
+
+def native_menu_is_current(text, tree, uuid, subvolume, releases):
+    """Recognize the owned stock grub-mkconfig layout by executable entries,
+    their actual payloads and the configured normal default."""
+    if '### BEGIN /etc/grub.d/10_linux ###' not in text:
+        return False
+    prefix = ('/' + subvolume if subvolume else '') + '/boot/'
+    heading = re.compile(r"""^(\s*)menuentry\s+.*?(?:\$menuentry_id_option|--id)\s+['"]([^'"]+)['"]\s*\{\s*$""")
+    selected = {'gnulinux-simple-' + uuid, 'gnulinux-' + releases[0] + '-advanced-' + uuid}
+    normal = {m.group(1).strip("'\"") for m in re.finditer(r'^\s*set default=(\S+)\s*$', text, re.M)}
+    # GRUB may choose an explicitly requested one-shot boot or our snapshot menu.
+    # Any other normal default (including saved_entry from legacy installations) is ambiguous.
+    if not normal.intersection(selected) or normal.difference(selected, {
+            '${next_entry}', 'desos-undo-heal', 'desos-undo-snapshots'}):
+        return False
+    entries = {}
+    entry = None
+    for line in text.splitlines():
+        header = heading.match(line)
+        if header:
+            entry = header.group(2)
+            indent = header.group(1)
+            entries[entry] = {}
+            continue
+        if entry and line == indent + '}':
+            entry = None
+        words = line.split()
+        if not words or words[0] not in ('linux', 'linuxefi', 'initrd', 'initrdefi'):
+            continue
+        if not entry or len(words) < 2:
+            return False
+        body = entries[entry]
+        if words[0].startswith('linux'):
+            release = words[1].removeprefix(prefix + 'vmlinuz-')
+            flags = [w for w in words[2:] if w.startswith('rootflags=')]
+            if ('kernel' in body or words[1] != prefix + 'vmlinuz-' + release or release not in releases
+                    or [w for w in words[2:] if w.startswith('root=')] != ['root=UUID=' + uuid]
+                    or flags != (['rootflags=subvol=' + subvolume] if subvolume else [])):
+                return False
+            body['kernel'] = release
+        else:
+            release = body.get('kernel')
+            if not release or words[-1] != prefix + 'initrd.img-' + release:
+                return False
+            for arg in words[1:-1]:  # Optional early CPU microcode must also exist here.
+                if not arg.startswith(prefix) or not re.fullmatch(r'[A-Za-z0-9._+-]+', arg[len(prefix):]):
+                    return False
+                item = tree / 'boot' / arg[len(prefix):]
+                if item.is_symlink() or not item.is_file() or not item.stat().st_size:
+                    return False
+            body['initrd'] = True
+    verified = {key: body['kernel'] for key, body in entries.items() if body.get('initrd')}
+    return (all(not body.get('kernel') or body.get('initrd') for body in entries.values())
+            and all(verified.get(key) == releases[0] for key in normal.intersection(selected))
+            and set(releases).issubset(verified.values()))
+
+
+def ensure_desos_boot_menu(tree, uuid, *, subvolume=None, snapshots_subvolume='@snapshots',
+                           esp_uuid=None, threshold=3):
+    """Install a verified normal boot menu into a staged root. Never run its programs."""
+    tree = Path(tree)
+    if not re.fullmatch(r'[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', uuid or ''):
+        raise UndoError('A filesystem UUID is required for the recovery boot menu.', 'invalid-boot-layout')
+    if subvolume is not None:
+        for name in (subvolume, snapshots_subvolume):
+            if not re.fullmatch(r'[A-Za-z0-9@_+.-]+', name or '') or name in ('.', '..'):
+                raise UndoError('Unsupported boot subvolume name.', 'invalid-boot-layout')
+    releases = list(reversed(boot_kernels(tree)))
+    if not releases:
+        raise UndoError('The installed root contains no complete DesOS kernel/initrd pair.', 'no-desos-kernel')
+    grub = tree / 'boot/grub'
+    config = grub / 'grub.cfg'
+    if grub.is_symlink() or config.is_symlink() or (config.exists() and not config.is_file()):
+        raise UndoError('Cannot safely resolve the installed GRUB configuration.', 'invalid-boot-layout')
+    previous = ''
+    if config.exists() and config.stat().st_size <= 8 * 1024 * 1024:
+        previous = config.read_text(errors='replace')
+    fragment = ''
+    if subvolume:
+        # A rescue medium may not have the installed ESP mounted. The old
+        # section can supply its FAT identifier; no old GRUB instructions run here.
+        if not esp_uuid:
+            match = re.search(r'^\s*if search --no-floppy --fs-uuid --set=desos_undo_envdev '
+                              r'([0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}); then$', previous, re.M)
+            esp_uuid = match.group(1) if match else None
+        fragment = recovery_fragment(uuid, '/' + snapshots_subvolume, max(1, int(threshold)), esp_uuid)
+    try:
+        grub_recovery_policy.ensure(tree, fragment=fragment)
+    except ValueError as error:
+        raise UndoError('Cannot safely stage the installed GRUB policy: %s' % error, 'invalid-boot-layout') from error
+    if native_menu_is_current(previous, tree, uuid, subvolume, releases):
+        if not subvolume or fragment in previous:
+            return {'changed': False, 'kernels': releases}
+        # Keep the native theme, normal entries and independent recovery paths.
+        pattern = r'^### desos-undo: self-healing boot and snapshot menu\n.*?^### end desos-undo\n?'
+        previous_clean = re.sub(pattern, '', previous, flags=re.M | re.S)
+        rendered = previous_clean.rstrip() + '\n' + fragment
+    else:
+        prefix = ('/' + subvolume if subvolume else '') + '/boot/'
+        flags = ' rootflags=subvol=' + subvolume if subvolume else ''
+        lines = ['# DesOS native recovery boot menu, generated by desos-undo',
+                 'set default="desos-system-' + releases[0] + '"', 'set timeout_style=menu', 'set timeout=5']
+        for release in releases:
+            lines.extend([
+                "menuentry 'DesOS %s' --class desos --id desos-system-%s {" % (release, release),
+                '  insmod part_gpt', '  insmod part_msdos', '  insmod ' + ('btrfs' if subvolume else 'ext2'),
+                '  insmod gzio', '  search --no-floppy --fs-uuid --set=root ' + uuid,
+                '  linux %svmlinuz-%s root=UUID=%s ro%s quiet splash' % (prefix, release, uuid, flags),
+                '  initrd %sinitrd.img-%s' % (prefix, release), '}'])
+        rendered = '\n'.join(lines) + '\n' + fragment
+    if rendered != previous:
+        write_text(config, rendered, 0o600)
+    return {'changed': rendered != previous, 'kernels': releases}
 
 
 def _entry(title, identifier, uuid, snap_sub, info, kernel, extra, indent):
@@ -710,39 +868,52 @@ def _entry(title, identifier, uuid, snap_sub, info, kernel, extra, indent):
     return [indent + line for line in body]
 
 
-def grub_snapshots(host, cfg, uuid):
+def grub_snapshots(host, cfg, uuid, good=None):
     snap_sub = '/' + cfg.get('layout', 'snapshots_subvolume')
     keep = [token for token in host.cmdline()
             if SAFE_TOKEN.fullmatch(token) and token not in ('ro', 'rw')
             and not token.startswith(('BOOT_IMAGE=', 'root=', 'rootflags=', 'initrd=', 'desos.undo.'))]
-    bootable = [info for info in list_snapshots(host) if preferred_kernel(info) and SAFE_TOKEN.fullmatch(preferred_kernel(info))]
+    bootable = [(info, kernel) for info in list_snapshots(host) if (kernel := preferred_kernel(host, info))]
+    if good is None:
+        good = read_json(host.path(STATE + '/good.json'), {}).get('id')
+    eligible_good = next((info['id'] for info, kernel in bootable if info['id'] == good and info.get('kind') == 'boot-good'), '')
     lines = ['# Written by desos-undo; regenerated whenever snapshots change. Do not edit.',
-             'set desos_undo_menu=%d' % len(bootable)]
-    good = read_json(host.path(STATE + '/good.json'), {}).get('id')
-    for info in bootable:
-        if info['id'] == good:
+             'set desos_undo_menu=%d' % len(bootable),
+             'set desos_undo_eligible_good="%s"' % eligible_good]
+    for info, kernel in bootable:
+        if info['id'] == eligible_good:
             lines += ['if [ "${desos_undo_action}" = "heal" ]; then']
             lines += _entry('DesOS did not start: recovering the last working system (snapshot %d)' % good,
-                            'desos-undo-heal', uuid, snap_sub, info, preferred_kernel(info),
+                            'desos-undo-heal', uuid, snap_sub, info, kernel,
                             keep + ['desos.undo.snapshot=%d' % good, 'desos.undo.heal=1'], '  ')
             lines += ['fi']
     if bootable:
         lines += ["submenu 'DesOS snapshots (start an earlier system state)' --class desos-snapshots --id desos-undo-snapshots {"]
-        for info in reversed(bootable[-cfg_int(cfg, 'boot', 'menu_entries', 1):]):
+        for info, kernel in reversed(bootable[-cfg_int(cfg, 'boot', 'menu_entries', 1):]):
             title = 'Snapshot %d  %s  %s: %s' % (info['id'], (info.get('created') or '')[:16].replace('T', ' '),
                                                  info.get('kind'), info.get('reason') or '')
-            lines += _entry(title, 'desos-undo-snapshot-%d' % info['id'], uuid, snap_sub, info, preferred_kernel(info),
+            lines += _entry(title, 'desos-undo-snapshot-%d' % info['id'], uuid, snap_sub, info, kernel,
                             keep + ['desos.undo.snapshot=%d' % info['id']], '  ')
         lines += ['}']
     return '\n'.join(lines) + '\n'
 
 
-def refresh_grub(host, cfg):
+def write_grub_menus(host, cfg, uuid, good=None):
+    """Modern loaders trust only the native file; older tools update the legacy name."""
+    if not re.fullmatch(r'[0-9A-Fa-f-]+', uuid or ''):
+        raise UndoError('Invalid filesystem UUID for snapshot menu.', 'invalid-boot-layout')
+    menu = grub_snapshots(host, cfg, uuid, good)
+    write_text(host.path(STATE + '/grub/native-snapshots.cfg'), menu)
+    write_text(host.path(STATE + '/grub/snapshots.cfg'), menu)
+
+
+def refresh_grub(host, cfg, good=None, *, uuid=None):
     """Best effort: a menu that cannot be written must never fail a snapshot."""
     try:
-        root = findmnt(host, '/')
-        if root and re.fullmatch(r'[0-9A-Fa-f-]+', root.get('uuid') or ''):
-            write_text(host.path(STATE + '/grub/snapshots.cfg'), grub_snapshots(host, cfg, root['uuid']))
+        if uuid is None:
+            uuid = (findmnt(host, '/') or {}).get('uuid')
+        if re.fullmatch(r'[0-9A-Fa-f-]+', uuid or ''):
+            write_grub_menus(host, cfg, uuid, good)
             return True
     except (OSError, UndoError) as error:
         print('desos-undo: could not refresh the snapshot boot menu: %s' % error, file=sys.stderr)
@@ -798,7 +969,7 @@ def transaction_post(host, cfg, exit_code=None):
 
 def protected_ids(host):
     keep = set()
-    for name in ('good.json', 'pending.json', 'rollback.json'):
+    for name in ('good.json', 'pending.json', 'rollback.json', 'switch.json'):
         record = read_json(host.path(STATE + '/' + name), {})
         keep.update(value for key, value in record.items() if key in ('id', 'pre_id', 'target', 'undo') and isinstance(value, int))
     return keep
@@ -893,9 +1064,15 @@ def sync_grub_modules(old_root, new_root):
     """Keep the GRUB modules that match the installed boot code: the core image
     in the MBR/ESP is not part of any snapshot and must find matching modules."""
     copied = []
+    for root in (old_root, new_root):
+        if (Path(root) / 'boot').is_symlink() or (Path(root) / 'boot/grub').is_symlink():
+            raise UndoError('Cannot safely resolve the root GRUB directory.', 'invalid-boot-layout')
     for platform in ('i386-pc', 'x86_64-efi'):
         source, target = Path(old_root) / 'boot/grub' / platform, Path(new_root) / 'boot/grub' / platform
-        if source.is_dir() and not source.is_symlink() and target.parent.is_dir():
+        if source.is_dir() and not source.is_symlink():
+            if target.is_symlink():
+                raise UndoError('Cannot safely replace the staged GRUB modules.', 'invalid-boot-layout')
+            target.parent.mkdir(exist_ok=True)
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(source, target, symlinks=True)
@@ -903,45 +1080,135 @@ def sync_grub_modules(old_root, new_root):
     return copied
 
 
-def rollback(host, cfg, found, target, reason, automatic=False):
-    get_snapshot(host, target)
+def subvolume_id(host, path):
+    value = host.run(['btrfs', 'inspect-internal', 'rootid', path]).stdout.strip()
+    if not value.isdecimal() or int(value) <= 5:
+        raise UndoError('Cannot identify root subvolume %s.' % path.name, 'switch-unverified')
+    return int(value)
+
+
+def read_switch(host):
+    path = host.path(STATE + '/switch.json')
+    if not path.exists():
+        return None
+    record = read_json(path)
+    numeric = ('target', 'root_id')
+    new_install = isinstance(record, dict) and record.get('previous_root_id') is None and record.get('undo') is None
+    numeric += ('stage_id',) if new_install else ('undo', 'previous_root_id')
+    if (not isinstance(record, dict) or not all(type(record.get(k)) is int and record[k] > 0 for k in numeric)
+            or 'previous_root_id' not in record or 'undo' not in record
+            or record['root_id'] == record.get('previous_root_id')):
+        raise UndoError('Cannot identify the pending root exchange. Recovery state was kept.', 'switch-unverified')
+    return record
+
+
+def finish_switch(host, top, current, record, resume):
+    """Recover by object identity. Before and after the exchange both roots exist."""
+    journal = host.path(STATE + '/switch.json')
+    old_id, new_id = record['previous_root_id'], record['root_id']
+    if old_id is None:
+        # An explicit rescue may start with no @ at all. A single rename
+        # installs the prepared root; the read-only source remains available.
+        staged = top / ('%s.desos-undo-restore-%d' % (current.name, record['stage_id']))
+        if not os.path.lexists(current) and subvolume_id(host, staged) == new_id:
+            host.run(['btrfs', 'filesystem', 'sync', top])
+            os.rename(staged, current)
+        elif subvolume_id(host, current) != new_id or os.path.lexists(staged):
+            raise UndoError('Cannot identify the prepared rescue root.', 'switch-unverified')
+    else:
+        staged = top / ('%s.desos-undo-old-%d' % (current.name, record['undo']))
+        identities = subvolume_id(host, current), subvolume_id(host, staged)
+        if identities == (old_id, new_id):
+            if not resume:
+                # Interrupted before the commit. Booted the original working root.
+                journal.unlink()
+                host.run(['btrfs', 'filesystem', 'sync', top])
+                host.run(['btrfs', 'subvolume', 'delete', staged])
+                return None
+            # A retry may follow a failed pre-commit sync. Always establish
+            # durability before the operation that changes the root.
+            host.run(['btrfs', 'filesystem', 'sync', top])
+            if not exchange(current, staged):
+                raise UndoError('The filesystem refused the atomic root exchange. The original root is in place.',
+                                'atomic-switch-failed')
+        elif identities != (new_id, old_id):
+            raise UndoError('Root identities changed unexpectedly. Both roots were kept for inspection.',
+                            'switch-unverified')
+    # Publish the result only once the exchange itself is durable. Replaying
+    # after either sync or an interrupted write never exchanges the roots back.
+    host.run(['btrfs', 'filesystem', 'sync', top])
+    write_json(host.path(STATE + '/rollback.json'), record)
+    host.run(['btrfs', 'filesystem', 'sync', top])
+    journal.unlink()
+    sync_directory(journal.parent)
+    return record
+
+
+def reconcile_switch_at_boot(host, cfg, found):
+    record = read_switch(host)
+    if record:
+        with toplevel(host, found) as top:
+            finish_switch(host, top, top / cfg.get('layout', 'root_subvolume'), record, resume=False)
+
+
+def rollback(host, cfg, found, target, reason, automatic=False, *, mounted_top=None):
+    info = get_snapshot(host, target)
+    if not preferred_kernel(host, info):
+        raise UndoError('Snapshot %d has no complete DesOS kernel and initrd in /boot.' % target, 'no-desos-kernel')
     root_name = cfg.get('layout', 'root_subvolume')
     snaps_name = cfg.get('layout', 'snapshots_subvolume')
-    warnings = []
-    with toplevel(host, found) as top:
-        current, staged = top / root_name, top / (root_name + '.desos-undo-new')
+    journal = host.path(STATE + '/switch.json')
+    mount = contextlib.nullcontext(Path(mounted_top)) if mounted_top is not None else toplevel(host, found)
+    with mount as top:
+        current = top / root_name
         source = top / snaps_name / str(target) / 'snapshot'
-        if not source.is_dir():
-            raise UndoError('Snapshot %d is missing on disk.' % target, 'no-such-snapshot')
-        undo = None
-        if current.is_dir():
+        pending = read_switch(host)
+        if pending:
+            if target == pending['target']:
+                return finish_switch(host, top, current, pending, resume=True)
+            finish_switch(host, top, current, pending, resume=False)
+        if not current.is_dir():
+            # Older releases used two renames. A rescue boot can put the
+            # displaced original back first, even if the replacement was lost.
+            previous = next((i for i in reversed(list_snapshots(host)) if i.get('kind') == 'rollback'), {})
+            displaced = top / ('%s.desos-undo-old-%d' % (root_name, previous.get('id', 0)))
+            if displaced.is_dir():
+                if previous.get('rolled_back_to') != target or displaced.is_symlink():
+                    raise UndoError('An unidentified displaced root was found. It was kept.', 'switch-unverified')
+                subvolume_id(host, displaced)
+                os.rename(displaced, current)
+                host.run(['btrfs', 'filesystem', 'sync', top])
+        if current.is_symlink() or (os.path.lexists(current) and not current.is_dir()):
+            raise UndoError('Unexpected entry at the system root.', 'switch-unverified')
+        previous_id = subvolume_id(host, current) if current.is_dir() else None
+        last = read_json(host.path(STATE + '/rollback.json'), {})
+        if previous_id is not None and last.get('target') == target and last.get('root_id') == previous_id:
+            return last
+        if previous_id is None:
+            undo_id = None
+            stage_id = next_id(host)
+            staged = top / ('%s.desos-undo-restore-%d' % (root_name, stage_id))
+            warnings = ['The original root was missing, so there is no undo point for this rollback.']
+        else:
             undo = create_snapshot(host, cfg, 'rollback', 'state before going back to snapshot %d (%s)' % (target, reason),
-                                   source=current, rolled_back_to=target, automatic=automatic)
-        else:
-            warnings.append('The current system subvolume was missing, so there is no undo point for this rollback.')
-        if staged.exists():
-            host.run(['btrfs', 'subvolume', 'delete', staged])
+                                   source=current, menu_uuid=found.uuid, rolled_back_to=target, automatic=automatic)
+            undo_id = undo['id']
+            staged = top / ('%s.desos-undo-old-%d' % (root_name, undo_id))
+            warnings = []
         host.run(['btrfs', 'subvolume', 'snapshot', source, staged])
-        if current.is_dir():
-            try:
-                copied = sync_grub_modules(current, staged)
-            except OSError as error:
-                copied = []
-                warnings.append('Boot loader modules could not be carried over: %s' % error)
-            retired = top / ('%s.desos-undo-old-%d' % (root_name, undo['id']))
-            if exchange(current, staged):
-                os.rename(staged, retired)
-            else:
-                os.rename(current, retired)
-                os.rename(staged, current)
-        else:
-            copied = []
-            os.rename(staged, current)
-        host.run(['btrfs', 'filesystem', 'sync', top], check=False)
-    record = {'target': target, 'undo': undo['id'] if undo else None, 'time': stamp(host), 'reason': reason,
-              'automatic': automatic, 'grub_modules': copied, 'warnings': warnings}
-    write_json(host.path(STATE + '/rollback.json'), record)
-    return record
+        copied = sync_grub_modules(current, staged) if previous_id is not None else []
+        esp = findmnt(host, ESP) if mounted_top is None else None
+        ensure_desos_boot_menu(staged, found.uuid, subvolume=root_name, snapshots_subvolume=snaps_name,
+                               threshold=cfg_int(cfg, 'boot', 'failure_threshold', 1),
+                               esp_uuid=esp.get('uuid') if esp and esp.get('fstype') == 'vfat' else None)
+        record = {'target': target, 'undo': undo_id, 'time': stamp(host), 'reason': reason,
+                  'automatic': automatic, 'grub_modules': copied, 'warnings': warnings,
+                  'previous_root_id': previous_id, 'root_id': subvolume_id(host, staged)}
+        if previous_id is None:
+            record['stage_id'] = stage_id
+        write_grub_menus(host, cfg, found.uuid)
+        write_json(journal, record)
+        return finish_switch(host, top, current, record, resume=True)
 
 
 def cleanup_retired_roots(host, cfg, found):
@@ -950,7 +1217,8 @@ def cleanup_retired_roots(host, cfg, found):
     removed = []
     with toplevel(host, found) as top:
         for path in sorted(top.glob(root_name + '.desos-undo-*')):
-            if '/' + path.name == found.subvolume or not path.is_dir():
+            if (not re.fullmatch(re.escape(root_name) + r'\.desos-undo-old-\d+', path.name)
+                    or '/' + path.name == found.subvolume or not path.is_dir()):
                 continue
             if host.run(['btrfs', 'subvolume', 'delete', path], check=False).returncode == 0:
                 removed.append(path.name)
@@ -960,23 +1228,74 @@ def cleanup_retired_roots(host, cfg, found):
 # --------------------------------------------------------------------------
 # boot health
 
+def properties(output):
+    return dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
+
+
+def active_desktop(host):
+    """Find the installed, native DRM compositor and its shell on the active local seat.
+    greetd also serves a text fallback, and unrelated SSH/TTY sessions can exist."""
+    def query(*argv):
+        result = host.run(list(argv), check=False)
+        return result.stdout.strip() if result.returncode == 0 else ''
+
+    session = query('loginctl', 'show-seat', 'seat0', '--property=ActiveSession', '--value')
+    if not re.fullmatch(r'[a-zA-Z0-9]+', session):
+        return None
+    # loginctl treats a comma-separated --property value as one property name.
+    values = properties(query('loginctl', 'show-session', session, '-p', 'Active', '-p', 'Remote',
+                              '-p', 'Seat', '-p', 'Service', '-p', 'Scope'))
+    scope = values.get('Scope')
+    if (scope != 'session-' + session + '.scope' or values.get('Active') != 'yes'
+            or values.get('Remote') != 'no' or values.get('Seat') != 'seat0'
+            or values.get('Service') not in ('greetd', 'greetd-greeter')):
+        return None
+    group = query('systemctl', 'show', scope, '--property=ControlGroup', '--value')
+    if not group.startswith('/') or '..' in Path(group).parts or Path(group).name != scope:
+        return None
+    try:
+        pids = set(host.path('/sys/fs/cgroup' + group + '/cgroup.procs').read_text().split())
+    except OSError:
+        return None
+    for pid in pids:
+        if not pid.isdecimal():
+            continue
+        proc = host.path('/proc') / pid
+        try:
+            if os.readlink(proc / 'exe') != '/usr/bin/des-ui':
+                continue
+            parent = next((line.partition(':')[2].strip() for line in (proc / 'status').read_text().splitlines()
+                           if line.startswith('PPid:')), '')
+            comp = host.path('/proc') / parent
+            if parent not in pids or os.readlink(comp / 'exe') != '/usr/bin/des-comp':
+                continue
+            args = (comp / 'cmdline').read_bytes().split(b'\0')
+            if any(pair == (b'--backend', b'drm') for pair in zip(args, args[1:])):
+                return session, parent, pid
+        except OSError:
+            continue
+    return None
+
+
 def session_state(host, cfg):
-    """(ready, token). The token changes if the greeter restarts, so two equal
-    ready samples mean it stayed up."""
     default = host.run(['systemctl', 'get-default'], check=False).stdout.strip()
-    enabled = host.run(['systemctl', 'is-enabled', 'greetd.service'], check=False).stdout.strip()
-    if default != 'graphical.target' or not enabled.startswith(('enabled', 'static', 'alias', 'indirect')):
-        state = host.run(['systemctl', 'is-system-running'], check=False).stdout.strip()
+    state = host.run(['systemctl', 'is-system-running'], check=False).stdout.strip()
+    if default == 'multi-user.target':
         return state in ('running', 'degraded'), 'system'
-    shown = host.run(['systemctl', 'show', 'greetd.service', '--property=ActiveState,SubState,NRestarts,MainPID'], check=False).stdout
-    values = dict(line.split('=', 1) for line in shown.splitlines() if '=' in line)
-    if values.get('ActiveState') != 'active' or values.get('SubState') != 'running':
+    if default != 'graphical.target' or state != 'running':
         return False, None
-    if cfg.get('boot', 'require_session').strip().lower() in ('yes', 'true', '1'):
-        sessions = host.run(['loginctl', 'list-sessions', '--no-legend'], check=False).stdout
-        if not sessions.strip():
-            return False, None
-    return True, 'greetd:%s:%s' % (values.get('NRestarts'), values.get('MainPID'))
+    enabled = host.run(['systemctl', 'is-enabled', 'greetd.service'], check=False).stdout.strip()
+    if enabled not in ('enabled', 'enabled-runtime', 'static', 'alias', 'indirect'):
+        return False, None
+    shown = host.run(['systemctl', 'show', 'greetd.service', '--property=ActiveState,SubState,NRestarts,MainPID'], check=False)
+    values = properties(shown.stdout)
+    if (shown.returncode or values.get('ActiveState') != 'active' or values.get('SubState') != 'running'
+            or not values.get('MainPID', '').isdecimal() or values['MainPID'] == '0'):
+        return False, None
+    session = active_desktop(host)
+    if session is None:
+        return False, None
+    return True, (values.get('NRestarts'), values['MainPID'], session)
 
 
 def wait_until_good(host, cfg, wait):
@@ -987,7 +1306,7 @@ def wait_until_good(host, cfg, wait):
         if ready:
             host.sleep(stable)
             if session_state(host, cfg) == (True, token):
-                return True
+                return token
         if not wait or host.now() >= deadline:
             return False
         host.sleep(5)
@@ -997,31 +1316,35 @@ def mark_good(host, cfg, found):
     arming = boot_arming(host)
     snapshots = list_snapshots(host)
     good = read_json(host.path(STATE + '/good.json'), {}).get('id')
+    eligible = [info['id'] for info in snapshots if info.get('kind') == 'boot-good' and preferred_kernel(host, info)]
+    if good not in eligible:
+        good = eligible[-1] if eligible else None
     newest = snapshots[-1]['id'] if snapshots else None
     rollback_record = read_json(host.path(STATE + '/rollback.json'))
     data = {'good_id': good, 'new_snapshot': False, 'removed_roots': [], 'warnings': []}
-    try:
-        data['removed_roots'] = cleanup_retired_roots(host, cfg, found)
-    except (UndoError, OSError) as error:
-        data['warnings'].append('Old system copies could not be removed: %s' % error)
-    if good is None or good not in [info['id'] for info in snapshots] or newest != good or rollback_record:
+    if good is None or newest != good or rollback_record:
         try:
             info = create_snapshot(host, cfg, 'boot-good', 'the system started and reached the sign-in screen')
+            if not preferred_kernel(host, info):
+                raise UndoError('The snapshot contains no bootable DesOS kernel and initrd.', 'no-desos-kernel')
             good, data['new_snapshot'] = info['id'], True
         except (UndoError, OSError) as error:
             data['warnings'].append('No new known-good snapshot: %s' % error)
-    if good is not None:
-        write_json(host.path(STATE + '/good.json'), {'id': good, 'time': stamp(host)})
-    with contextlib.suppress(OSError):
-        host.path(STATE + '/rollback.json').unlink()
+    if good is None:
+        raise UndoError('Could not record a bootable known-good snapshot. ' + ' '.join(data['warnings']), 'no-good-snapshot')
+    if not refresh_grub(host, cfg, good):
+        raise UndoError('Could not publish the recovery boot menu. Existing recovery state was kept.', 'menu-write-failed')
+    write_json(host.path(STATE + '/good.json'), {'id': good, 'time': stamp(host)})
     try:
-        changes = {'undo_tries': 0, 'undo_healed': ''}
-        if good is not None:
-            changes['undo_good'] = good
-        update_env(host, arming, **changes)
+        update_env(host, arming, undo_tries=0, undo_healed='', undo_good=good)
     except (OSError, UndoError) as error:
         data['warnings'].append('Boot counter could not be reset: %s' % error)
-    refresh_grub(host, cfg)
+    if not data['warnings']:
+        try:
+            data['removed_roots'] = cleanup_retired_roots(host, cfg, found)
+            host.path(STATE + '/rollback.json').unlink(missing_ok=True)
+        except (UndoError, OSError) as error:
+            data['warnings'].append('Old system copies could not be removed: %s' % error)
     with contextlib.suppress(UndoError, OSError):
         prune(host, cfg)
     marker = host.runtime / 'boot-good'
@@ -1035,6 +1358,7 @@ def mark_good(host, cfg, found):
 def boot_start(host, cfg, found):
     """Early in every boot: count the attempt where GRUB cannot, and finish an
     automatic recovery when GRUB started the last known-good snapshot."""
+    reconcile_switch_at_boot(host, cfg, found)
     arming = boot_arming(host)
     tokens = host.cmdline()
     data = {'mode': arming['mode'], 'action': 'none', 'snapshot': found.booted_snapshot}
@@ -1043,6 +1367,10 @@ def boot_start(host, cfg, found):
     neutral = bool(NEUTRAL_BOOT & set(tokens)) or any(token.startswith('systemd.unit=') for token in tokens)
     if found.booted_snapshot is not None and 'desos.undo.heal=1' in tokens:
         target = found.booted_snapshot
+        if (read_json(host.path(STATE + '/good.json'), {}).get('id') != target
+                or get_snapshot(host, target).get('kind') != 'boot-good'
+                or host.release not in boot_kernels(snapshot_tree(host, target))):
+            raise UndoError('The booted snapshot is not the recorded DesOS recovery kernel and snapshot.', 'invalid-heal-target')
         update_env(host, arming, undo_healed=target)
         threshold = arming['threshold'] or cfg_int(cfg, 'boot', 'failure_threshold', 1)
         record = rollback(host, cfg, found, target, 'automatic recovery after %d failed starts' % threshold, automatic=True)
@@ -1309,9 +1637,18 @@ def cmd_boot_good(host, cfg, args):
         found = require(host, cfg, writable_root=True)
     except UndoError as error:
         return {'ok': True, 'supported': error.supported, 'code': error.code, 'message': str(error), 'data': {}, 'exit': 0}
-    if not args.now and not wait_until_good(host, cfg, args.wait):
+    if host.release not in boot_kernels(host.path('/')):
+        raise UndoError('The running kernel is not an installed DesOS kernel with a matching initrd.', 'no-desos-kernel')
+    neutral = NEUTRAL_BOOT.intersection(host.cmdline()) or any(v.startswith('systemd.unit=') for v in host.cmdline())
+    headless_override = args.now and host.run(['systemctl', 'get-default'], check=False).stdout.strip() == 'multi-user.target'
+    stable_token = None if neutral or headless_override else wait_until_good(host, cfg, args.wait)
+    if neutral or (not headless_override and not stable_token):
         raise UndoError('The sign-in screen did not come up and stay up; this start is not marked as good.', 'not-ready')
     with locked(host):
+        found = require(host, cfg, writable_root=True)
+        if not headless_override and session_state(host, cfg) != (True, stable_token):
+            raise UndoError('The active session changed before health confirmation.', 'not-ready')
+        reconcile_switch_at_boot(host, cfg, found)
         data = mark_good(host, cfg, found)
     return ok('This start is marked good (known-good snapshot %s).' % data['good_id'], **data)
 
@@ -1326,7 +1663,7 @@ def cmd_grub_refresh(host, cfg, args):
     require(host, cfg)
     if not refresh_grub(host, cfg):
         raise UndoError('The snapshot boot menu could not be written.', 'error')
-    return ok('Snapshot boot menu refreshed.', path=STATE + '/grub/snapshots.cfg')
+    return ok('Snapshot boot menu refreshed.', path=STATE + '/grub/native-snapshots.cfg')
 
 
 COMMANDS = {
@@ -1373,7 +1710,7 @@ def build_parser():
         add(name, 'Internal: used by the package manager, boot units or grub-mkconfig.')
     item = add('boot-good', 'Mark this start as good once the sign-in screen is up.')
     item.add_argument('--wait', action='store_true', help='wait for the sign-in screen (used by the boot unit)')
-    item.add_argument('--now', action='store_true', help='mark good immediately, without checking')
+    item.add_argument('--now', action='store_true', help='mark a text-mode system good immediately (graphical boots still require a healthy session)')
     return parser
 
 

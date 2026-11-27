@@ -37,7 +37,7 @@ tests. VM results do not establish those guarantees.
   compiles Debian packages in an isolated Ubuntu VM, checks the unchanged source
   tree and scans generated packages for private signing material.
 - `image/` bootstraps the clean system, builds the release identity package,
-  the kernel metapackages, the `desos-verify` package and the signed offline
+  the kernel metapackages, the `desos-verify` and `desos-undo` packages and the signed offline
   component repository, configures services, seals transient identity and
   credentials, constructs the BIOS/UEFI live ISO, and prepares (offline) the
   tree for the network update channel.
@@ -73,10 +73,10 @@ Run host-safe contract checks with:
 python3 -m unittest discover -s tests -v
 ```
 
-Everything added after the 0.1 image (the components above, the btrfs default,
-the installer redesign and the new boot menu) has passed only these host-safe
-tests. None of it has been built into an image or booted; the boot menu alone
-was rendered, in BIOS GRUB under QEMU.
+The [recovery acceptance record](docs/validation/2026-11-27-recovery.md)
+covers actual firmware boots, installed-root recovery and installer disk jobs
+in disposable virtual machines. A fresh installation from the complete 0.2
+distribution ISO is still pending.
 
 Construction and unit checks are separate from runtime acceptance. A releasable
 artifact requires actual BIOS/UEFI boot, native desktop/input, empty-disk
@@ -94,6 +94,7 @@ enters the image worker.
 ```sh
 python3 image/release_package.py build --output /abs/desos-packages     # desos-release
 python3 image/verify_package.py build --output /abs/desos-packages      # desos-verify
+python3 image/undo_package.py build --output /abs/desos-packages        # desos-undo
 python3 image/kernel_metapackage.py build --output /abs/kernel-meta     # linux-image-desos, linux-headers-desos
 python3 image/component_repo.py \
   --deb-input /abs/desktop-debs --deb-input /abs/kernel/linux-image-6.18.62.2-desos_6.18.62-1desos2_amd64.deb \
@@ -106,7 +107,7 @@ python3 image/component_repo.py \
   --output /abs/component-repository --gpg-home /abs/dedicated-gnupg --key-fingerprint FULL_FINGERPRINT
 ```
 
-- The worker's input directory `release/` must hold both `desos-release` and
+- The worker's input directory `release/` must hold `desos-release`, `desos-undo` and
   `desos-verify` (`build-rootfs.sh` installs them and refuses without the
   latter); `finalize-rootfs.sh ROOTFS REPOSITORY [KERNEL-PROVENANCE-DIR]` then
   installs the kernel through `linux-image-desos`/`linux-headers-desos`,
@@ -165,6 +166,8 @@ detected by apt), removing old packages from the channel, key rotation. Old
 DesOS kernels are removed from a machine by apt itself (`apt autoremove`,
 and unattended-upgrades' unused-kernel removal) once the metapackage no longer
 depends on them and they are not running; see `kernel/README.md`.
+
+[Build and use the standalone DesOS recovery ISO](recovery/README.md) for offline Btrfs snapshot restore and matching kernel repair on ext4 or Btrfs.
 
 ## Updates and release scope
 

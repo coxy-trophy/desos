@@ -13,7 +13,7 @@ import sys
 from plan import MIN_ROOT, EFI_SIZE
 
 LSBLK = ["lsblk", "--json", "--bytes", "--output",
-         "NAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,LOG-SEC,PTTYPE,FSTYPE,LABEL,MOUNTPOINTS"]
+         "NAME,PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,DISK-SEQ,LOG-SEC,PTTYPE,FSTYPE,LABEL,MOUNTPOINTS"]
 # Where the live system is mounted from: the disk holding these is never offered.
 LIVE_MOUNTS = ("/cdrom", "/run/live/medium", "/run/initramfs/live")
 
@@ -51,13 +51,25 @@ def disks(lsblk, found_systems=None):
             continue
         tree = list(_walk(node))
         mounts = [m for n in tree for m in _mounts(n)]
+        # The kernel gives a newly attached disk (including identical USBs) a
+        # new sequence number. Keep it as text through Qt's JSON number handling.
+        sequence = node.get("disk-seq")
+        sequence = str(sequence) if type(sequence) is int and sequence > 0 else ""
         reason = None
         if any(m.startswith(LIVE_MOUNTS) for m in mounts):
             reason = "the DesOS USB, in use"
+        elif any("mountpoints" not in n for n in tree):
+            reason = "could not check the disk's mounts"
+        elif mounts:
+            reason = "in use; unmount its filesystems and deactivate any swap first"
+        elif any(n.get("type") != "part" for n in tree[1:]):
+            reason = "in use by another block device"
         elif node.get("ro"):
             reason = "read-only"
         elif int(node.get("size") or 0) < MIN_ROOT + EFI_SIZE + 2 * 1024 ** 2:
             reason = f"smaller than {(MIN_ROOT + EFI_SIZE) / 1e9:.0f} GB"
+        elif not sequence:
+            reason = "the kernel could not identify this disk attachment"
         partitions = []
         for child in tree[1:]:
             if child.get("type") != "part":
@@ -75,6 +87,7 @@ def disks(lsblk, found_systems=None):
                 names.append(part["system"])
         offered.append({
             "path": node["path"],
+            "sequence": sequence,
             "size": int(node.get("size") or 0),
             "model": (node.get("model") or "").strip(),
             "transport": node.get("tran") or "",

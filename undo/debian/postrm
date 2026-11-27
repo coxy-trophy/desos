@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|purge) ;;
+    *) exit 0 ;;
+esac
+for unit in desos-undo-boot-start.service desos-undo-boot-good.service desos-undo-prune.timer; do
+    if [ "$1" = purge ]; then
+        deb-systemd-helper purge "$unit"
+        deb-systemd-helper unmask "$unit"
+    else
+        deb-systemd-helper mask "$unit"
+    fi
+done
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+if [ -s /boot/grub/grub.cfg ] && mountpoint -q /.snapshots && command -v update-grub >/dev/null; then
+    update-grub
+fi

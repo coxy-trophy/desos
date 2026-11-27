@@ -5,7 +5,7 @@
  * (/run/desos-installer/disks.json: disks, memory, firmware; see
  * modules/desosdisk/probe.py) and writes the user's choice to
  * /run/desos-installer/choice.json:
- *   { mode: "erase", disk: "/dev/sda", filesystem: "btrfs"|"ext4",
+ *   { mode: "erase", disk: "/dev/sda", sequence: "91", filesystem: "btrfs"|"ext4",
  *     swap: "none"|"small"|"suspend", homeBytes: <bytes, 0 = none> }
  * The desosdisk job turns that into partitions with plan.py; the numbers drawn
  * here use the same rules (EFI_MIB, SMALL_SWAP_GIB, MIN_ROOT_GIB, MIN_HOME_GIB
@@ -73,21 +73,34 @@ Rectangle {
     // (a synchronous PUT made the file and left it empty in the first VM run).
     // The request is kept in a property so it is not collected mid-write.
     property var writing: null
+    property string pendingChoice: ""
     function save() {
-        var request = new XMLHttpRequest()
-        request.onreadystatechange = function() {
-            if (request.readyState === XMLHttpRequest.DONE)
-                console.log("desosdisk: choice saved, status " + request.status)
-        }
-        request.open("PUT", "file:///run/desos-installer/choice.json")
-        request.send(JSON.stringify({
+        pendingChoice = JSON.stringify({
             "mode": "erase",
             "disk": fits ? disk.path : "",
+            "sequence": fits ? disk.sequence : "",
             "filesystem": filesystem,
             "swap": swap,
             "homeBytes": homeBytes
-        }))
+        })
+        if (!writing) writeChoice()
+    }
+
+    function writeChoice() {
+        // Only one PUT at a time: a delayed write for the previous selection
+        // must never overwrite the user's final choice.
+        var body = pendingChoice
+        pendingChoice = ""
+        var request = new XMLHttpRequest()
         writing = request
+        request.onreadystatechange = function() {
+            if (request.readyState === XMLHttpRequest.DONE) {
+                writing = null
+                if (pendingChoice !== "") writeChoice()
+            }
+        }
+        request.open("PUT", "file:///run/desos-installer/choice.json")
+        request.send(body)
     }
 
     // The launcher's probe: a local, root-owned file (QML_XHR_ALLOW_FILE_READ).
@@ -405,7 +418,7 @@ Rectangle {
             Note {
                 width: parent.width
                 visible: page.disk !== null && page.fits
-                text: page.disk ? ("When you press Install, everything on " + page.disk.path.replace("/dev/", "")
+                text: page.disk ? ("When you confirm installation, everything on " + page.disk.path.replace("/dev/", "")
                     + " (" + page.gb(page.disk.size) + (page.disk.systems.length ? ", " + page.disk.systems.join(" and ") : "")
                     + ") is erased. Nothing is written before that.") : ""
                 color: pal.caution
