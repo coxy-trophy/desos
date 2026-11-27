@@ -30,6 +30,13 @@ class UndoPackageTests(unittest.TestCase):
                           for f in (undo_package.TREE / 'etc').rglob('*') if f.is_file())
         self.assertEqual((self.scripts / 'conffiles').read_text().splitlines(), expected)
         record = json.loads(Path(self.result['record_path']).read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(['dpkg-deb', '-x', self.deb, directory], check=True)
+            library = Path(directory) / 'usr/lib/desos-undo'
+            self.assertTrue((library / 'grub_recovery_policy.py').is_file())
+            for name in ('99-desos-kernels.cfg', 'select-upstream-kernel', 'grub-mkconfig_lib'):
+                bundled = (library / 'grub-policy' / name).read_bytes()
+                self.assertEqual(bundled, (undo_package.SOURCE.parent / 'image/grub-policy' / name).read_bytes())
         self.assertEqual(record['version'], undo_package.VERSION)
         self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', self.deb, 'Version'], text=True).strip(),
                          undo_package.VERSION)
