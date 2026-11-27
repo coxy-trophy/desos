@@ -14,9 +14,7 @@ repository builder's ledger refuses the same version with different bytes.
 """
 import argparse
 import json
-import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 
@@ -26,32 +24,13 @@ except ImportError:
     import debpackage
 
 PACKAGE = 'desos-verify'
-VERSION = '2.3'
+VERSION = '2.4'
 EPOCH = 1794441600
 TREE = Path(__file__).resolve().parent.parent / 'verify/rootfs'
 
 
 def collect(tree=TREE):
-    """{relative path: (bytes, mode)}; anything but plain files and directories refuses."""
-    tree = Path(tree)
-    if tree.is_symlink() or not tree.is_dir():
-        raise ValueError('verify/rootfs must be a real directory')
-    payload = {}
-    for current, directories, files in os.walk(tree, followlinks=False):
-        directories[:] = sorted(name for name in directories if name != '__pycache__')
-        for name in sorted(directories + files):
-            path = Path(current) / name
-            mode = path.lstat().st_mode
-            if name.endswith('.pyc'):
-                continue
-            if stat.S_ISDIR(mode):
-                continue
-            if not stat.S_ISREG(mode) or path.stat().st_nlink != 1:
-                raise ValueError('Only plain files may be packaged: %s' % path.relative_to(tree))
-            payload[path.relative_to(tree).as_posix()] = (path.read_bytes(), 0o755 if mode & 0o111 else 0o644)
-    if 'usr/bin/desos-verify' not in payload:
-        raise ValueError('verify/rootfs holds no usr/bin/desos-verify')
-    return payload
+    return debpackage.collect_tree(tree, 'usr/bin/desos-verify')
 
 
 def build(output, tree=TREE):

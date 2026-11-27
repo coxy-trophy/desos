@@ -110,22 +110,24 @@ class ImageConfigurationTests(unittest.TestCase):
         boot, tools = self.parent / 'boot', self.parent / 'tools'
         (boot / 'grub').mkdir(parents=True, exist_ok=True)
         tools.mkdir(exist_ok=True)
-        for old in boot.glob('vmlinuz-*'):
-            old.unlink()
+        for pattern in ('vmlinuz-*','initrd.img-*'):
+            for old in boot.glob(pattern):
+                old.unlink()
         for name in kernels:
             (boot / ('vmlinuz-' + name)).write_text('image')
+            (boot / ('initrd.img-' + name)).write_text('initrd')
         listed = kernels if entries is None else entries
         simple = '' if top is None else ("menuentry 'DesOS GNU/Linux' --class desos $menuentry_id_option 'gnulinux-simple-UUID' {\n"
-                                         "\tlinux\t/boot/vmlinuz-%s root=UUID=UUID ro quiet splash\n}\n" % top)
+                                         "\tlinux\t/boot/vmlinuz-%s root=UUID=UUID ro quiet splash\n\tinitrd\t/boot/initrd.img-%s\n}\n" % (top, top))
         (boot / 'grub/grub.cfg').write_text(simple + "submenu 'Advanced' $menuentry_id_option 'gnulinux-advanced-UUID' {\n" + ''.join(
-            "menuentry 'x' $menuentry_id_option 'gnulinux-%s-advanced-UUID' {\n}\n" % name for name in listed) + '}\n')
+            "\tmenuentry 'x' $menuentry_id_option 'gnulinux-%s-advanced-UUID' {\n\t\tlinux /boot/vmlinuz-%s ro\n\t\tinitrd /boot/initrd.img-%s\n\t}\n" % (name, name, name) for name in listed) + '}\n')
         (tools / 'grub-probe').write_text('#!/bin/sh\necho UUID\n')
         (tools / 'grub-set-default').write_text('#!/bin/sh\nprintf "%s" "$1" > "' + str(self.parent / 'default') + '"\n')
         for tool in tools.iterdir():
             tool.chmod(0o755)
         script = (self.root / 'usr/lib/desos/select-upstream-kernel').read_text()
-        self.assertEqual(script.count("pathlib.Path('/boot')"), 1)
-        script = script.replace("pathlib.Path('/boot')", 'pathlib.Path(%r)' % str(boot))
+        self.assertEqual(script.count("Path('/boot')"), 1)
+        script = script.replace("Path('/boot')", 'Path(%r)' % str(boot))
         done = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True,
                               env={'PATH': '%s:/usr/bin:/bin' % tools})
         chosen = self.parent / 'default'
@@ -172,22 +174,35 @@ class ImageConfigurationTests(unittest.TestCase):
                 done, chosen = self.select(['6.18.62-desos', '6.18.6-desos', '7.0.0-43-generic'], top=other)
                 self.assertEqual(chosen, 'gnulinux-advanced-UUID>gnulinux-6.18.62-desos-advanced-UUID')
 
-    def test_grub_defaults_put_the_newest_desos_kernel_on_top(self):
+    def test_selector_rejects_ambiguous_ids_or_entries_with_foreign_boot_branches(self):
+        import runpy
         write_configuration(self.root, self.parent)
-        cfg = (self.root / 'etc/default/grub.d/10-desos.cfg').read_text()
-        self.assertIn('GRUB_DEFAULT=saved', cfg)
-        boot = self.parent / 'topboot'
+        script = runpy.run_path(str(self.root / 'usr/lib/desos/select-upstream-kernel'))
+        heading = "menuentry 'test' --id 'gnulinux-simple-UUID' {\n"
+        pair = ["linux /boot/vmlinuz-6.9-desos ro", "initrd /boot/ucode /boot/initrd.img-6.9-desos"]
+        self.assertTrue(script['starts'](pair, '6.9-desos'))
+        self.assertFalse(script['starts'](pair + ['linux /boot/vmlinuz-9.0-generic ro'], '6.9-desos'))
+        self.assertFalse(script['starts'](pair + ['initrd /boot/initrd.img-9.0-generic'], '6.9-desos'))
+        menu = heading + '\n'.join(pair) + '\n}\n' + heading + '}\n'
+        self.assertNotIn('gnulinux-simple-UUID', script['entry_bodies'](menu))
+
+    def test_linux_policy_lists_only_nonempty_matched_regular_native_pairs(self):
+        import runpy
+        write_configuration(self.root, self.parent)
+        selector = runpy.run_path(str(self.root / 'usr/lib/desos/select-upstream-kernel'))
+        boot = self.parent / 'boot'
         boot.mkdir()
-        for name in ('6.18.9-desos', '6.18.62-desos', '7.0.0-43-generic'):
-            (boot / ('vmlinuz-' + name)).write_text('image')
-        shown = subprocess.run(['sh', '-c', cfg.replace('/boot/', str(boot) + '/') + '\nprintf %s "$GRUB_TOP_LEVEL"'],
-                               capture_output=True, text=True, check=True).stdout
-        self.assertEqual(shown, str(boot / 'vmlinuz-6.18.62-desos'))
-        empty = self.parent / 'noboot'
-        empty.mkdir()
-        shown = subprocess.run(['sh', '-c', cfg.replace('/boot/', str(empty) + '/') + '\nprintf %s "${GRUB_TOP_LEVEL-unset}"'],
-                               capture_output=True, text=True, check=True).stdout
-        self.assertEqual(shown, 'unset')
+        for version in ('6.9-desos', '6.11-desos', '8.0-generic', '7.0-desos', '8.0-desos'):
+            (boot / ('vmlinuz-' + version)).write_bytes(b'kernel')
+        for version in ('6.9-desos', '6.11-desos', '8.0-generic', '9.0-desos'):
+            (boot / ('initrd.img-' + version)).write_bytes(b'initrd')
+        (boot / 'initrd.img-7.0-desos').touch()
+        (boot / 'initrd.img-8.0-desos').symlink_to('initrd.img-8.0-generic')
+        self.assertEqual(selector['releases'](boot), ['6.11-desos', '6.9-desos'])
+        for version in ('6.11-desos', '6.9-desos'):
+            (boot / ('vmlinuz-' + version)).unlink()
+        with self.assertRaisesRegex(SystemExit, 'No complete DesOS'):
+            selector['releases'](boot)
 
     def test_grub_defaults_add_splash_without_dropping_resume(self):
         write_configuration(self.root, self.parent)
@@ -213,8 +228,8 @@ class ImageConfigurationTests(unittest.TestCase):
         pin = json.loads((REPO / 'kernel/source-pin.json').read_text())
         done = subprocess.run([sys.executable, str(REPO / 'image/kernel_metapackage.py'), 'names'],
                               capture_output=True, text=True, check=True)
-        self.assertEqual(done.stdout.split(), ['linux-image-desos=' + pin['package_version'],
-                                               'linux-headers-desos=' + pin['package_version']])
+        self.assertEqual(done.stdout.split(), ['linux-image-desos=' + pin['package_version'] + '+meta1',
+                                               'linux-headers-desos=' + pin['package_version'] + '+meta1'])
 
     def test_build_evidence_is_installed_from_the_signed_repository_and_the_image_is_verified(self):
         finalize = (REPO / 'image/finalize-rootfs.sh').read_text()

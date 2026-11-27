@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import types
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -275,9 +276,9 @@ class ConfigurationTests(unittest.TestCase):
         # Manual partitions: the same steps with Calamares's page and job instead.
         manual = yaml.safe_load((BASE / "calamares-manual/calamares/settings.conf").read_text())
         self.assertEqual(manual["sequence"][0]["show"], ["welcome", "locale", "keyboard", "partition", "users", "summary"])
-        self.assertEqual(manual["sequence"][1]["exec"], ["partition", *jobs[1:]])
-        self.assertEqual({k: v for k, v in manual.items() if k != "sequence"},
-                         {k: v for k, v in settings.items() if k not in ("sequence", "instances")})
+        self.assertEqual(manual["sequence"][1]["exec"], ["partition", *jobs[1:-1]])
+        self.assertEqual({k: v for k, v in manual.items() if k not in ("sequence", "prompt-install")},
+                         {k: v for k, v in settings.items() if k not in ("sequence", "instances", "prompt-install")})
         self.assertLess(jobs.index("users"), jobs.index("desoscleanup"))
         self.assertLess(jobs.index("desoscleanup"), jobs.index("initramfs"))
         self.assertLess(jobs.index("initramfs"), jobs.index("bootloader"))
@@ -286,12 +287,13 @@ class ConfigurationTests(unittest.TestCase):
         final = yaml.safe_load((BASE / "calamares/modules/shellprocess.conf").read_text())
         self.assertFalse(final["dontChroot"])
         self.assertIn("/usr/lib/desos/select-upstream-kernel", final["script"])
-        self.assertTrue(settings["prompt-install"])
+        self.assertEqual(jobs[-2:], ["umount", "desosdiskrelease"])
+        self.assertFalse(settings["prompt-install"])
+        self.assertTrue(manual["prompt-install"])
         self.assertFalse(settings["dont-chroot"])
         partition = yaml.safe_load((BASE / "calamares/modules/partition.conf").read_text())
-        # Erase disk is preselected so nobody has to partition by hand; the summary still asks.
+        # The manual partitioner has its own confirmation.
         self.assertEqual(partition["initialPartitioningChoice"], "erase")
-        self.assertTrue(settings["prompt-install"])
         self.assertFalse(partition["enableLuksAutomatedPartitioning"])
         # btrfs by default for desos-undo; ext4 stays selectable (tests/test_undo_installer.py).
         self.assertEqual(partition["defaultFileSystemType"], "btrfs")
@@ -302,6 +304,33 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(users["setRootPassword"])
         unpack = yaml.safe_load((BASE / "calamares/modules/unpackfs.conf").read_text())
         self.assertEqual(unpack["unpack"][0]["source"], "/cdrom/casper/filesystem.squashfs")
+
+    @unittest.skipUnless(Path("/usr/lib/x86_64-linux-gnu/calamares/modules/bootloader/main.py").is_file(),
+                         "packaged Ubuntu Calamares bootloader required")
+    def test_packaged_bootloader_stores_physical_disk_and_esp_for_later_package_updates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tmp").mkdir()
+            data = {"rootMountPoint": folder, "desosGrubDevices": {
+                "disk": "/dev/disk/by-id/fixture", "esp": "/dev/disk/by-uuid/ABCD-1234"}}
+            received = []
+            cal = types.ModuleType("libcalamares")
+            cal.globalstorage = SimpleNamespace(value=data.get)
+            cal.utils = types.ModuleType("libcalamares.utils")
+            cal.utils.gettext_path = lambda: folder
+            cal.utils.gettext_languages = lambda: ["C"]
+            def record(argv):
+                self.assertEqual(argv[0], "/usr/bin/debconf-set-selections")
+                received.append((root / argv[1].lstrip("/")).read_text().strip())
+            cal.utils.check_target_env_call = record
+            with patch.dict(sys.modules, {"libcalamares": cal, "libcalamares.utils": cal.utils}):
+                adapter = load("test_desosbootloader", BASE / "modules/desosbootloader/main.py")
+            adapter._upstream.set_grub_debconf_config("/dev/loop7")
+            adapter._upstream.set_grub_debconf_config("x86_64-efi", efi=True)
+            data["desosGrubDevices"]["disk"] = ""  # No stable hardware ID.
+            adapter._upstream.set_grub_debconf_config("/dev/loop7")
+            self.assertEqual(received, ["grub-pc grub-pc/install_devices multiselect /dev/disk/by-id/fixture",
+                                        "grub-pc grub-efi/install_devices multiselect /dev/disk/by-uuid/ABCD-1234"])
 
     def test_final_boot_check_rejects_missing_or_empty_grub_and_selector_failure(self):
         final = yaml.safe_load((BASE / "calamares/modules/shellprocess.conf").read_text())
@@ -318,7 +347,8 @@ class ConfigurationTests(unittest.TestCase):
             kernels.mkdir()
             command = (final["script"].replace("/boot/grub/grub.cfg", str(grub))
                        .replace("/usr/lib/desos/select-upstream-kernel", str(selector))
-                       .replace('BOOT = "/boot"', f'BOOT = "{kernels}"'))
+                       .replace('BOOT = "/boot"', f'BOOT = "{kernels}"')
+                       .replace("/usr/bin/sync -f /boot", f'/usr/bin/sync -f "{kernels}"'))
             # Calamares substitutes $name in shellprocess scripts and refuses unknown ones.
             self.assertNotIn("$", final["script"])
             self.assertNotIn(" /boot/", command.replace(str(kernels), "FIXTURE"), "the fragment must not reach the host /boot")
@@ -343,6 +373,19 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(kernel.stat().st_mode & 0o777, 0o640)
             self.assertTrue((kernels / "vmlinuz").is_symlink())
             self.assertEqual(sorted(p.name for p in kernels.iterdir()), ["initrd.img-6.18.62-desos", "vmlinuz", "vmlinuz-6.18.62-desos"])
+            # Aborting mid-rewrite must not run the selector or report success.
+            called.unlink()
+            broken_rewrite = command.replace("os.replace(fresh, path)", "raise OSError('fixture rename failure')")
+            write_error = subprocess.run(["/bin/sh", "-c", broken_rewrite], capture_output=True)
+            self.assertNotEqual(write_error.returncode, 0)
+            self.assertIn(b"fixture rename failure", write_error.stderr)
+            self.assertFalse(called.exists())
+            self.assertFalse(list(kernels.glob(".desos-boot-*")))
+            self.assertEqual(kernel.read_bytes(), b"MZ" + bytes(8192) + b"kernel")
+            sync_error = subprocess.run(["/bin/sh", "-c", command.replace("/usr/bin/sync", "/usr/bin/false")],
+                                        capture_output=True)
+            self.assertNotEqual(sync_error.returncode, 0)
+            self.assertFalse(called.exists())
             selector.write_text("#!/bin/sh\nexit 23\n")
             failed = subprocess.run(["/bin/sh", "-c", command], capture_output=True)
             self.assertEqual(failed.returncode, 23)

@@ -72,6 +72,11 @@ class Machine:
         self.write('proc/cmdline', 'BOOT_IMAGE=/@/boot/vmlinuz-6.18.62-desos root=UUID=%s ro rootflags=subvol=@ quiet splash%s\n'
                    % (ROOT_UUID, ' boot=casper' if live else ''))
         self.write('proc/sys/kernel/random/boot_id', 'boot-1\n')
+        self.write('sys/fs/cgroup/user.slice/user-110.slice/session-1.scope/cgroup.procs', '710\n711\n')
+        self.write('proc/710/cmdline', 'des-comp\0--backend\0drm\0--\0--greeter\0')
+        self.write('proc/711/status', 'PPid:\t710\n')
+        (self.root / 'proc/710/exe').symlink_to('/usr/bin/des-comp')
+        (self.root / 'proc/711/exe').symlink_to('/usr/bin/des-ui')
         for version in ('6.18.62-desos', '7.0.0-12-generic'):
             self.write('boot/vmlinuz-' + version, 'kernel ' + version)
             self.write('boot/initrd.img-' + version, 'initrd ' + version)
@@ -136,6 +141,8 @@ class Machine:
         if argv[:3] == ['btrfs', 'subvolume', 'delete']:
             shutil.rmtree(argv[-1])
             return done(0)
+        if argv[:3] == ['btrfs', 'inspect-internal', 'rootid']:
+            return done(0, str(os.stat(argv[-1]).st_ino)) if os.path.isdir(argv[-1]) else done(1)
         if argv[:2] == ['btrfs', 'filesystem']:
             return done(0)
         if argv[0] == 'mount':
@@ -153,10 +160,20 @@ class Machine:
             if argv[1] == 'is-system-running':
                 return done(0, self.systemd['system'] + '\n')
             if argv[1] == 'show':
+                if argv[2] == 'session-1.scope':
+                    return done(0, '/user.slice/user-110.slice/session-1.scope\n')
                 return done(0, 'ActiveState=%s\nSubState=%s\nNRestarts=%s\nMainPID=700\n'
                             % (self.systemd['active'], self.systemd['sub'], self.systemd['restarts']))
             return done(0)
         if argv[0] == 'loginctl':
+            if argv[1] == 'show-seat':
+                sessions = self.systemd['sessions'].split()
+                return done(0, sessions[0] if sessions else '')
+            if argv[1] == 'show-session':
+                if argv[3:] != ['-p', 'Active', '-p', 'Remote', '-p', 'Seat', '-p', 'Service', '-p', 'Scope']:
+                    return done(0, '')  # loginctl does not split comma-separated property names.
+                return done(0, self.systemd.get('session-properties',
+                            'Active=yes\nRemote=no\nSeat=seat0\nService=greetd\nScope=session-1.scope\n'))
             return done(0, self.systemd['sessions'])
         return done(127, '', 'unexpected command: ' + ' '.join(argv))
 
@@ -244,7 +261,11 @@ class Grub:
             desos_undo.write_env(path, values)
             self.saves.append(words[3:])
         elif words[0] == 'source':
-            self.sourced.append(self.file(words[1])[1])
+            source = self.file(words[1])[1]
+            self.sourced.append(source)
+            for line in source.read_text().splitlines():
+                if line.startswith(('set desos_undo_menu=', 'set desos_undo_eligible_good=')):
+                    self.command(shlex.split(line))
         else:
             raise AssertionError('unsupported GRUB command: %r' % (words,))
 
@@ -253,8 +274,15 @@ class Grub:
         self.env = {'saved_entry': saved_entry, 'timeout': '5'}
         self.sourced = []
         statements = []
+        in_entry = False
         for line in script.splitlines():
             line = line.strip()
+            if line.startswith('menuentry '):
+                in_entry = True
+            if in_entry:
+                if line == '}':
+                    in_entry = False
+                continue  # defining an entry does not execute its boot commands
             if not line or line.startswith('#'):
                 continue
             statements += [part.strip() for part in line.split('; ') if part.strip()]

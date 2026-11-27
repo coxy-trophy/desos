@@ -42,7 +42,7 @@ class Base(unittest.TestCase):
         return result['data']
 
     def snapshots_cfg(self):
-        return (self.m.top / '@snapshots/.desos-undo/grub/snapshots.cfg').read_text()
+        return (self.m.top / '@snapshots/.desos-undo/grub/native-snapshots.cfg').read_text()
 
 
 class FragmentTests(Base):
@@ -204,7 +204,7 @@ class SelfHealingTests(Base):
         # Nothing changed between starts, so the known-good snapshot is reused.
         self.assertEqual(self.m.snapshot_ids(), [1])
         self.assertTrue(self.m.json('status')[1]['data']['boot']['marked_good'])
-        self.assertEqual(grub.sourced[0], self.m.top / '@snapshots/.desos-undo/grub/snapshots.cfg')
+        self.assertEqual(grub.sourced[0], self.m.top / '@snapshots/.desos-undo/grub/native-snapshots.cfg')
 
     def test_three_failed_starts_recover_the_last_good_snapshot_and_tell_the_user(self):
         self.m.install_grub_cfg()
@@ -246,7 +246,7 @@ class SelfHealingTests(Base):
         self.m.boot_from('/@')
         self.m.systemd['active'] = 'active'
         env = self.start(grub)
-        self.assertEqual((env['desos_undo_action'], env['default']), ('count', SAVED))
+        self.assertEqual((env['desos_undo_action'], env['default']), ('count', 'desos-system-6.18.62-desos'))
         self.assertEqual(self.m.json('boot-start')[1]['data']['action'], 'none')
         data = self.good_start()
         self.assertEqual(self.env(), {'undo_tries': '0', 'undo_good': str(data['good_id'])})

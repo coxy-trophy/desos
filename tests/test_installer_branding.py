@@ -641,7 +641,7 @@ class DiskPageTests(unittest.TestCase):
 
     def test_the_choice_has_the_keys_the_job_reads(self):
         job = (INSTALLER / "modules/desosdisk/main.py").read_text()
-        for key in ("mode", "disk", "filesystem", "swap", "homeBytes"):
+        for key in ("mode", "disk", "sequence", "filesystem", "swap", "homeBytes"):
             self.assertIn(f'"{key}":', self.qml)
             self.assertIn(f'"{key}"', job)
         for value in ("btrfs", "ext4", "none", "small", "suspend"):

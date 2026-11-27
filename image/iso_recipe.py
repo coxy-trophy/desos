@@ -74,10 +74,15 @@ def select_kernels(root):
         raise ValueError('boot directory must not be a symlink')
     if not rooted(root, f'boot/vmlinuz-{UPSTREAM}').is_file():
         raise ValueError('required upstream kernel image absent: ' + UPSTREAM)
-    # DesOS boots only its own kernel: a Ubuntu kernel in the image is a mistake.
-    ubuntu = sorted(path.name for path in (root / 'boot').glob('vmlinuz-*-generic'))
-    if ubuntu:
-        raise ValueError('Ubuntu kernel present in the image: ' + ', '.join(ubuntu))
+    foreign = sorted(path.name for path in (root / 'boot').glob('vmlinuz-*')
+                     if not re.fullmatch(r'vmlinuz-[0-9][0-9A-Za-z.+_-]*-desos', path.name))
+    if foreign:
+        raise ValueError('Non-DesOS kernel present in the image: ' + ', '.join(foreign))
+    for path in (root / 'boot').glob('vmlinuz-*-desos'):
+        if path.is_symlink():
+            raise ValueError('boot payload must not be a symlink: ' + path.name)
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError('boot payload must be a nonempty regular file: ' + path.name)
     selected = {'upstream': UPSTREAM}
     for version in selected.values():
         for name in ('vmlinuz-' + version, 'initrd.img-' + version):

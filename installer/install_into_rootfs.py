@@ -45,6 +45,7 @@ def install(root, source):
         (source / "calamares", "etc/calamares"),
         (source / "branding/desos", "usr/share/calamares/branding/desos"),
         (source / "modules/desoscleanup", "usr/lib/desos/calamares/modules/desoscleanup"),
+        (source / "modules/desosdiskrelease", "usr/lib/desos/calamares/modules/desosdiskrelease"),
         (source / "modules/desosdisk", "usr/lib/desos/calamares/modules/desosdisk"),
         (source / "modules/desosbootloader", "usr/lib/desos/calamares/modules/desosbootloader"),
         (source / "calamares-manual", "usr/share/desos/calamares-manual"),

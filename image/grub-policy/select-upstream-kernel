@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""List complete native boot pairs and select a verified generated GRUB entry."""
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+BOOT = Path('/boot')
+RELEASE = re.compile(r'[0-9][0-9A-Za-z.+_-]*-desos')
+
+
+def payload(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def releases(boot):
+    versions = []
+    for kernel in boot.glob('vmlinuz-*-desos'):
+        version = kernel.name.removeprefix('vmlinuz-')
+        if RELEASE.fullmatch(version) and payload(kernel) and payload(boot / ('initrd.img-' + version)):
+            versions.append(version)
+    if not versions:
+        raise SystemExit('No complete DesOS kernel and initrd pair in /boot. Existing GRUB menu was kept.')
+    return subprocess.run(['sort', '-Vr'], input='\n'.join(versions), capture_output=True, text=True,
+                          env={**os.environ, 'LC_ALL': 'C'}, check=True).stdout.splitlines()
+
+
+def entry_bodies(menu):
+    """The stock Linux generator indents each closing brace like its menuentry."""
+    entries = {}
+    active = None
+    seen_ids = set()
+    for line in menu.splitlines():
+        heading = re.match(r'^(\s*)menuentry\s+.*?(?:\$menuentry_id_option|--id)\s+[\'"]([^\'"]+)[\'"]\s*\{\s*$', line)
+        if heading:
+            indent, active = heading.groups()
+            if active in seen_ids:
+                entries.pop(active, None)
+                active = None
+            else:
+                seen_ids.add(active)
+                entries[active] = []
+        elif active and line.rstrip() == indent + '}':
+            active = None
+        elif active:
+            entries[active].append(line)
+    return entries
+
+
+def starts(lines, version):
+    kernels, initrds = [], []
+    for line in lines:
+        words = line.split()
+        if words and words[0] in ('linux', 'linuxefi'):
+            kernels.append(words[1:2])
+        if words and words[0] in ('initrd', 'initrdefi'):
+            initrds.append(words[1:])
+    def ends_with(words, filename):
+        return bool(words and words[-1].endswith('/' + filename))
+    return (bool(kernels and initrds) and all(ends_with(paths, 'vmlinuz-' + version) for paths in kernels)
+            and all(ends_with(paths, 'initrd.img-' + version) for paths in initrds))
+
+
+def main():
+    if sys.argv[1:] == ['--list']:
+        print('\n'.join(releases(BOOT)))
+        return
+    if sys.argv[1:]:
+        raise SystemExit('Usage: select-upstream-kernel [--list]')
+    cfg = BOOT / 'grub/grub.cfg'
+    if not cfg.exists():  # first package configuration, before the installer creates the menu
+        return
+    version = releases(BOOT)[0]
+    menu = cfg.read_text()
+    entries = entry_bodies(menu)
+    # Prefer the stable native top-level ID. A legacy menu can still have a
+    # foreign kernel at the top, so check the actual payload of either candidate.
+    for entry, lines in entries.items():
+        if entry.startswith('gnulinux-simple-') and starts(lines, version):
+            selected = entry
+            break
+    else:
+        prefix = 'gnulinux-' + version + '-advanced-'
+        for entry, lines in entries.items():
+            if entry.startswith(prefix) and starts(lines, version):
+                submenu = 'gnulinux-advanced-' + entry.removeprefix(prefix)
+                has_submenu = re.search(r'^\s*submenu\s+.*?[\'"]' + re.escape(submenu) + r'[\'"]\s*\{\s*$', menu, re.M)
+                selected = submenu + '>' + entry if has_submenu else entry
+                break
+        else:
+            raise SystemExit('Verified DesOS kernel menu ID missing from generated GRUB config')
+    subprocess.run(['grub-set-default', selected], check=True)
+    print('Selected DesOS kernel ' + version)
+
+
+if __name__ == '__main__':
+    main()

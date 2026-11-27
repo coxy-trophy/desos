@@ -31,6 +31,7 @@ grub-pc-bin
 grub-efi-amd64-bin
 efibootmgr
 calamares
+zenity
 qt6-wayland
 qml6-module-qtquick
 qml6-module-qtquick-controls

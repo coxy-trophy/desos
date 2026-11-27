@@ -64,7 +64,7 @@ key, not a production one.
 | `packages.key-files` | quick only | programs, units and DesOS helpers (`/usr/bin/*`, `/usr/sbin/*`, `/usr/lib/systemd/system/*`, `/usr/lib/desos/*`) of every installed manifest package, SHA-256 against the package's signed per-file list (an upgraded package: MD5 against dpkg's record). No `.deb` is unpacked | a listed file is missing, not a regular file, or differs; a list is missing or is not the one the manifest names. *Unknown* when the manifest carries no lists (0.1), or when files were left unhashed by the 256 MiB limit |
 | `packages.files` | no | every file of every manifest package, re-hashed against the payload of its signature-checked `.deb`; the signed per-file list, where present, must describe that payload exactly (an upgraded package: MD5 against dpkg's record) | content, symlink target or mode bits differ, a file is missing, or list and package disagree |
 | `kernel.provenance` | yes | `kernel-provenance.json` names the kernel image package by the same SHA-256 as the signed manifest; `source-pin.json`, `signature-status.txt` and `desktop-pin.json` agree with it | the evidence contradicts the signed manifest |
-| `kernel.release` | yes | running release (`/proc/sys/kernel/osrelease`) against the provenance record | running a kernel that is neither the DesOS one nor an installed Ubuntu kernel package |
+| `kernel.release` | yes | running release (`/proc/sys/kernel/osrelease`) against the provenance record | running a foreign kernel or an unrecognized kernel outside the DesOS update path |
 | `kernel.image` | yes | `/boot/vmlinuz-<release>` (and `/cdrom/casper/vmlinuz-<release>` in a live session). Full: SHA-256 against the file inside the signed kernel package. Quick: SHA-256 against the signed per-file list of that package; on an image without lists, MD5 against dpkg's own record (weak) | the file differs |
 | `kernel.config` | yes | `/boot/config-<release>`, the shipped evidence copy and, if the kernel exposes it, `/proc/config.gz`, against `config_sha256` in the provenance. That value is also checked against the signed kernel package (full) or its signed per-file list (quick); without lists the quick check stops at the provenance | any differs |
 | `identity.os-release` | yes | `ID=desos`, and the file is byte-identical to the one in the signed `desos-release` package (quick: by its signed per-file list; without lists by unpacking that tiny package) | another identity or an edited file |
@@ -103,12 +103,9 @@ Conventions that consumers should know:
   An upgraded `desos-release` is checked the same way: `/etc/os-release` must be
   the file dpkg recorded for the installed version. An **older** version than
   the manifest's still fails, as does a removed `des-ui` or `desos-release`.
-- **The Ubuntu compatibility kernel is not a failure.** `kernel.release`,
-  `kernel.image` and `kernel.config` become `unknown` with a reason saying the
-  Ubuntu kernel is running and DesOS evidence does not cover it;
-  `state.kernel` is `ubuntu-compatibility`; overall is `unknown`; exit status
-  stays 0. Its image is still compared with dpkg's MD5 record and fails if that
-  differs.
+- **A foreign running kernel fails boot policy.** A package-manager record for
+  that kernel does not qualify it for DesOS recovery. The kernel image and
+  configuration checks report unknown when DesOS has no evidence for them.
 - **Additional apt sources are `unknown`, not `fail`.** A PPA or mirror can
   publish a package called `des-ui`, so the claim "DesOS packages come only
   from the signed repository" no longer holds, but adding one is a normal
@@ -239,7 +236,7 @@ for the keys named below.
 | `key_fingerprint` | string \| null | Primary fingerprint of the key everything was verified against. |
 | `key_pinned` | bool | True only when `--expect-fingerprint` supplied it from outside. |
 | `manifest_sha256` | string \| null | SHA-256 of the verified manifest; null if it did not verify. |
-| `state.kernel` | `desos` \| `ubuntu-compatibility` \| `other` \| `unknown` | Which kernel is running. |
+| `state.kernel` | `desos` \| `other` \| `unknown` | Which kernel is running. |
 | `state.kernel_release` | string \| null | Running release. |
 | `state.secure_boot` | `enabled` \| `disabled` \| `unsupported` \| `unknown` | `unsupported` = legacy BIOS boot. |
 | `state.root_filesystem` | string \| null | Filesystem type of `/`. |

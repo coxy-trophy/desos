@@ -697,31 +697,17 @@ class KernelTests(VerifyCase):
         self.put('proc/sys/kernel/osrelease', COMPAT + '\n')
         self.put('proc/cmdline', 'BOOT_IMAGE=/boot/vmlinuz-%s root=UUID=x ro\n' % COMPAT)
 
-    def test_compatibility_kernel_is_reported_clearly_and_is_not_a_failure(self):
+    def test_packaged_foreign_kernel_fails_quick_and_full(self):
         self.boot_compat()
-        result = self.run_check(full=True)
-        self.assertEqual(self.status('kernel.release'), 'unknown')
-        self.assertIn('Ubuntu compatibility kernel ' + COMPAT, self.reason('kernel.release'))
-        self.assertEqual(self.by_id['kernel.release']['details']['flavour'], 'ubuntu-compatibility')
-        self.assertEqual(self.status('kernel.image'), 'unknown')
-        self.assertEqual(self.status('kernel.config'), 'unknown')
-        self.assertEqual(self.status('kernel.provenance'), 'pass')
-        self.assertEqual(result['counts']['fail'], 0)
-        self.put('proc/mounts', '/dev/vda2 / btrfs rw,subvol=/@ 0 0\n')
-        self.run_check(full=False)
-        self.assertEqual(self.status('state.root-filesystem'), 'pass')
-        self.assertEqual(result['overall'], 'unknown')
-        self.assertEqual(result['state']['kernel'], 'ubuntu-compatibility')
-        self.assertIn('compatibility kernel', result['summary'])
-        self.assertNotIn('FAILED', result['summary'])
-        self.assertEqual(dv.main(['--quick', '--quiet'], config=self.config()), 0)
-        self.assertEqual(dv.main(['--quick', '--quiet', '--strict'], config=self.config()), 3)
-
-    def test_modified_compatibility_kernel_image_fails(self):
-        self.boot_compat()
-        self.put('boot/vmlinuz-' + COMPAT, 'other kernel\n')
-        self.run_check(full=False)
-        self.assertEqual(self.status('kernel.image'), 'fail')
+        for full in (False, True):
+            with self.subTest(full=full):
+                result = self.run_check(full=full)
+                self.assertEqual(self.status('kernel.release'), 'fail')
+                self.assertEqual(result['overall'], 'fail')
+                self.assertEqual(result['state']['kernel'], 'other')
+                self.assertEqual(self.status('kernel.image'), 'unknown')
+                self.assertEqual(self.status('kernel.config'), 'unknown')
+        self.assertEqual(dv.main(['--quick', '--quiet'], config=self.config()), 1)
 
     def test_unpackaged_running_kernel_fails(self):
         self.put('proc/sys/kernel/osrelease', '6.99.0-custom\n')

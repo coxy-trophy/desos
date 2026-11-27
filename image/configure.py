@@ -88,36 +88,20 @@ SPLASH = '''case " $GRUB_CMDLINE_LINUX_DEFAULT " in
 esac
 '''
 
-# The top entry starts the newest DesOS kernel even if some other kernel with a
-# higher number (an old install's Ubuntu kernel) is still present.
-TOP_LEVEL = '''# The top "DesOS GNU/Linux" entry starts the newest DesOS kernel; older ones
-# stay under Advanced options as the fallback.
-desos_kernel=$(ls /boot/vmlinuz-*-desos 2>/dev/null | sort -V | tail -n 1)
-[ -z "$desos_kernel" ] || GRUB_TOP_LEVEL=$desos_kernel
-unset desos_kernel
-'''
+# Native menu policy also has a standalone installation path for an existing
+# DesOS system. Keep its GRUB renderer shim, selector and hooks identical.
+GRUB_RESOURCES = Path(__file__).resolve().parent / 'grub-policy'
 
-SELECT_KERNEL = '''#!/usr/bin/python3
-import pathlib,subprocess,re
-boot=pathlib.Path('/boot');cfg=boot/'grub/grub.cfg'
-if not cfg.exists():raise SystemExit(0)
-versions=[p.name.removeprefix('vmlinuz-') for p in boot.glob('vmlinuz-*-desos')]
-if not versions:raise SystemExit('No DesOS upstream kernel installed')
-version=subprocess.run(['sort','-V'],input='\\n'.join(versions)+'\\n',capture_output=True,text=True,check=True).stdout.splitlines()[-1]
-uuid=subprocess.run(['grub-probe','--target=fs_uuid','/'],capture_output=True,text=True,check=True).stdout.strip()
-submenu='gnulinux-advanced-'+uuid
-entry='gnulinux-'+version+'-advanced-'+uuid
-text=cfg.read_text()
-if entry not in text or submenu not in text:raise SystemExit('DesOS kernel menu ID missing from generated GRUB config')
-# GRUB_TOP_LEVEL (10-desos.cfg) puts this kernel in the top "DesOS GNU/Linux"
-# entry. Choose that entry when it really starts this kernel, so the menu opens
-# on the first line; otherwise the kernel's own entry inside Advanced options.
-simple='gnulinux-simple-'+uuid
-block=text.split("'"+simple+"'",1)[1].split('menuentry ',1)[0].split('submenu ',1)[0] if "'"+simple+"'" in text else ''
-top=re.search(r'\\blinux\\s+\\S*/vmlinuz-'+re.escape(version)+r'\\s',block)
-subprocess.run(['grub-set-default',simple if top else submenu+'>'+entry],check=True)
-print('Selected DesOS upstream kernel '+version)
-'''
+
+def kernel_menu_files():
+    hook = '#!/bin/sh\nset -e\nexec /usr/lib/desos/select-upstream-kernel\n'
+    return {
+        'usr/lib/desos/select-upstream-kernel': ((GRUB_RESOURCES / 'select-upstream-kernel').read_text(), 0o755),
+        'usr/lib/desos/grub/grub-mkconfig_lib': ((GRUB_RESOURCES / 'grub-mkconfig_lib').read_text(), 0o644),
+        'etc/kernel/postinst.d/zzzz-desos-select-kernel': (hook, 0o755),
+        'etc/kernel/postrm.d/zzzz-desos-select-kernel': (hook, 0o755),
+        'etc/default/grub.d/99-desos-kernels.cfg': ((GRUB_RESOURCES / '99-desos-kernels.cfg').read_text(), 0o644),
+    }
 
 
 def write_configuration(root: Path, parent: Path = Path('/srv/desos-build')) -> None:
@@ -170,10 +154,9 @@ user = "desos"
     put('etc/NetworkManager/conf.d/10-globally-managed-devices.conf', '# DesOS manages wired and wireless devices.\n')
     put('etc/NetworkManager/conf.d/20-desos.conf', '[main]\ndns=systemd-resolved\n[ifupdown]\nmanaged=true\n')
     put('etc/netplan/01-desos.yaml', 'network:\n  version: 2\n  renderer: NetworkManager\n', 0o600)
-    put('etc/default/grub.d/10-desos.cfg', 'GRUB_DISTRIBUTOR=DesOS\nGRUB_DEFAULT=saved\nGRUB_SAVEDEFAULT=false\nGRUB_TIMEOUT=5\n' + SPLASH + TOP_LEVEL)
-    put('usr/lib/desos/select-upstream-kernel', SELECT_KERNEL, 0o755)
-    put('etc/kernel/postinst.d/zzzz-desos-select-kernel', '#!/bin/sh\nset -e\nexec /usr/lib/desos/select-upstream-kernel\n', 0o755)
-    put('etc/kernel/postrm.d/zzzz-desos-select-kernel', '#!/bin/sh\nset -e\nexec /usr/lib/desos/select-upstream-kernel\n', 0o755)
+    put('etc/default/grub.d/10-desos.cfg', 'GRUB_DISTRIBUTOR=DesOS\nGRUB_TIMEOUT=5\n' + SPLASH)
+    for path, (text, mode) in kernel_menu_files().items():
+        put(path, text, mode)
     put('etc/skel/.config/des-ui/desos-preview.txt', 'DesOS preview live system. See /usr/share/doc/desos/README.\n')
 
 

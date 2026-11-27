@@ -19,6 +19,24 @@ unit tests (fake btrfs, real GRUB syntax checker, a GRUB-script interpreter for
 the counter logic). No image has been built with this component and no btrfs
 filesystem, GRUB or systemd has run it. See [Unverified](#unverified).
 
+## Installing the managed package on an existing image
+
+Build the first packaged release in a user-owned directory:
+
+```sh
+python3 image/undo_package.py build --output "$HOME/desos-packages"
+```
+
+Install `desos-undo_1.0_all.deb` from this directory through the administrator's
+normal package workflow. On a legacy image whose configuration files came from
+the image itself, dpkg may ask about local configuration. Keep the installed
+copy to preserve local settings. The previous `require_session` setting is
+ignored on graphical installs. The package adopts existing unit enablement,
+refreshes the recovery menu on a mounted snapshot installation and leaves
+current boot counting to the next actual boot. Removing or purging the package
+preserves snapshots and user data. Build the same archive into the signed
+component repository for new images.
+
 ## On-disk layout
 
 Created by Calamares from `installer/calamares/modules/mount.conf`
@@ -56,17 +74,28 @@ Inside `@snapshots`:
     lock                       flock for all mutating commands
     pending.json               open transaction (pre snapshot taken, post not yet)
     good.json                  id of the last known-good snapshot
+    switch.json                prepared root switch and both Btrfs subvolume IDs
     rollback.json              rollback made, restart not yet confirmed good
     notices.json               messages for the user (auto-recovery, rollback)
-    grub/snapshots.cfg         GRUB menu of snapshots, sourced by grub.cfg
+    grub/native-snapshots.cfg  verified native entries for current boot menus
+    grub/snapshots.cfg         compatibility copy for older installed loaders
     grub/env                   boot counter, only when GRUB cannot write (BIOS)
 /boot/efi/desos-undo/env       boot counter on UEFI (GRUB environment block)
 ```
 
-During a rollback the top level of the filesystem briefly also holds
-`@.desos-undo-new` (staged) and afterwards `@.desos-undo-old-<id>` (the
-replaced system, still running until the restart; deleted at the next good
-start, its content is kept as snapshot `<id>`).
+During rollback, the top level holds a staged root under
+`@.desos-undo-old-<id>`. The committed atomic exchange leaves the replaced
+root at that name until the next confirmed good start. Snapshot `<id>`
+preserves its content. An external rescue with no remaining root can stage a
+replacement under `@.desos-undo-restore-<id>` and install it with one rename.
+
+Before publishing the replacement, the recovery program checks the staged
+root's own GRUB configuration. It preserves a current native menu or writes
+normal entries for the DesOS kernels whose matching initrds exist in that
+root. The entries use the installed filesystem UUID and the root subvolume.
+An ext4 recovery uses the UUID and paths under `/boot`. On Btrfs the current
+loader sources `native-snapshots.cfg`, so an older package hook that rewrites
+`snapshots.cfg` cannot put Ubuntu kernels back into that loader's snapshot menu.
 
 ### Why not snapper
 
@@ -79,8 +108,8 @@ start, its content is kept as snapshot `<id>`).
   name and defeat set-default. On an `@` layout snapper can create and list
   snapshots but cannot roll back; that part would have to be written here
   anyway, against snapper's metadata format.
-- The operations needed are four btrfs commands (`snapshot`, `snapshot -r`,
-  `delete`, `filesystem sync`) plus two renames. Owning them keeps the tool
+- The tool uses Btrfs snapshots, subvolume IDs, filesystem sync and atomic
+  root exchange. Owning them keeps the tool
   testable without btrfs (every command goes through one injected runner) and
   removes a D-Bus daemon and an XML metadata format from the boot-recovery
   path, where the fewest moving parts matter most.
@@ -106,7 +135,7 @@ Reading (`list`, `status`, `diff`, `notices`) works for any user.
 | `prune [--dry-run]` | Apply the retention policy. Also runs daily and after each transaction. |
 | `run --reason TEXT [--result-file F] -- CMD...` | Snapshot, run `CMD`, snapshot. Exit status is `CMD`'s. apt/dpkg hooks inside `CMD` defer to it, so there is one pair. If snapshots are unavailable `CMD` still runs. |
 | `notices [--ack]` | Messages about automatic recovery and rollbacks. As root `--ack` clears them for everyone; as a user, for that user (`~/.local/state/desos-undo/acknowledged.json`). |
-| `boot-good [--wait] [--now]` | Mark this start good. `--now` skips the greeter check (text-mode machines, administrators). |
+| `boot-good [--wait] [--now]` | Mark this start good. Administrators can use `--now` on a multi-user text-mode installation. A graphical system always requires a healthy native session. |
 
 Internal (units, hooks, grub-mkconfig): `apt-pre`, `apt-post`, `dpkg-pre`,
 `dpkg-post`, `boot-start`, `grub-fragment`, `grub-refresh`.
@@ -160,7 +189,7 @@ prints exactly one object as the last line of standard output:
 ```json
 {"schema": 1, "id": 14, "kind": "post", "reason": "after: apt upgraded nano",
  "created": "2026-11-12T10:03:22Z", "kernel": "6.18.62-desos",
- "boot": {"kernels": ["6.18.62-desos", "7.0.0-12-generic"]},
+ "boot": {"kernels": ["6.18.62-desos"]},
  "pre_id": 13, "post_id": null, "command": null, "exit_code": null,
  "packages": {"installed": [], "removed": [],
               "upgraded": [{"name": "nano", "from": "7.2-1", "to": "8.0-1"}],
@@ -205,7 +234,7 @@ Pieces:
   (`desos-undo grub-fragment`). It is static per installation: it only
   contains filesystem UUIDs and the threshold. Everything that changes
   (the snapshot menu, the recovery entry) is in
-  `/.snapshots/.desos-undo/grub/snapshots.cfg`, which the section `source`s
+  `/.snapshots/.desos-undo/grub/native-snapshots.cfg`, which the section `source`s
   and which `desos-undo` rewrites itself. No `update-grub` runs when a
   snapshot is taken, and a rolled-back system (with its older `grub.cfg`)
   still shows the current snapshots.
@@ -232,14 +261,15 @@ One start:
 
 1. GRUB loads the three variables. `undo_tries < N`: count and start
    normally; `default` is untouched.
-2. `boot-good --wait` polls until `greetd.service` is active/running and a
-   logind session exists, waits `good_stable_seconds` (10) and checks that the
-   greeter was not restarted meanwhile. Then: `undo_tries=0`, `undo_healed`
-   cleared, and if anything was snapshotted since the last known-good
-   snapshot (or there is none, or a rollback just happened) a new `boot-good`
-   snapshot is taken and recorded in `undo_good` and `good.json`. On machines
-   whose default target is not graphical or where greetd is not enabled, the
-   criterion is `systemctl is-system-running` = running/degraded.
+2. On a graphical install, `boot-good --wait` requires a running system, the
+   enabled and running greetd service, and an active local seat running the
+   installed DRM Des compositor and shell. It samples their process IDs and the
+   greetd restart count twice across `good_stable_seconds` (10 by default).
+   A TTY, remote session, previous-build fallback, nested compositor, or degraded
+   graphical startup leaves the counter intact. After a successful sample,
+   it records a new bootable snapshot when needed, publishes its menu, and
+   clears the counter. Explicit multi-user installations use the running or
+   degraded text-mode system state.
 3. If the greeter never comes up, nothing resets the counter.
 
 After N (default 3) such starts in a row:
@@ -294,15 +324,15 @@ kernel through `grub-set-default`, i.e. `saved_entry` in
 |-----------|-----------|
 | Live session, ext4 root, foreign btrfs layout, no btrfs-progs | Every command explains and exits 0 (3 with `--strict`); hooks are silent; `run` still runs the command; no GRUB section beyond a comment; units are skipped by their conditions. |
 | Snapshot fails (disk full, btrfs error) inside an apt/dpkg hook | One line on stderr, the transaction continues. |
-| Rollback fails before the swap | `@` is untouched; error reported; a stray `@.desos-undo-new` is removed by the next rollback. |
-| Power loss during the swap | The swap is one `renameat2(RENAME_EXCHANGE)`; where the kernel refuses it, two renames in quick succession (same btrfs transaction in practice, not guaranteed). |
+| Rollback fails before the swap | `@` is untouched; error reported; a retry checks the prepared root identity before using it. |
+| Power loss during the swap | The journal and staged roots reach disk before one `renameat2(RENAME_EXCHANGE)`. If the filesystem refuses the exchange, the original root stays in place. Retrying or restarting reconciles the journal by Btrfs subvolume ID. |
 | Changes made after `rollback` but before the restart | Lost: they go to the retired system. The command says so. |
 | Rollback across a GRUB package upgrade | The boot code in the MBR/ESP is not in any snapshot. Rollback copies the GRUB module directories (`i386-pc`, `x86_64-efi`) of the replaced system into the new one so they keep matching the installed core image. |
 | Rollback across account changes | `/etc/passwd` and `/etc/shadow` go back; `/home` does not. A user created after the snapshot keeps a home directory but loses the account until the rollback is undone. |
 | Automatic recovery itself fails | The machine stays up read-only on the snapshot, reports on the console/journal, does not restart, and the next start stops at the snapshot menu. |
 | Greeter up but session broken after login | Counts as a good start. The criterion is "sign-in screen reachable", not "desktop usable". |
 | Three deliberate power-offs before the greeter | Indistinguishable from failures: recovery starts. It is undoable and loses nothing in `/home`. |
-| Separate `/boot` (manual partitioning) | Snapshots contain no kernel: no menu entries, no automatic recovery, and a rollback does not roll back kernels. Not recommended. |
+| Separate `/boot` (manual partitioning) | Root snapshots lacking a DesOS kernel/initrd pair cannot be selected for manual rollback or automatic recovery. |
 | `/boot/efi` not mounted at start | The counter cannot be reset; after N starts recovery triggers although the system is fine. |
 | Text-mode default target | Good = system reached running/degraded; or `desos-undo boot-good --now`. |
 | Docker/VM images under `/var/lib` | They are in `@` and get snapshotted and rolled back. Put them on their own subvolume. |
@@ -343,8 +373,8 @@ Most likely to be wrong first:
    behaviour is from upstream documentation, not from a run.
 4. **GRUB reading `/@snapshots/N/snapshot/boot/...` and `source`-ing a file
    from `@snapshots`** (uncompressed btrfs since the v4 image test).
-5. **The greeter criterion**: that greetd's greeter shows up in
-   `loginctl list-sessions` on DesOS. If not, set `[boot] require_session = no`.
+5. **The greeter criterion**: logind's active local seat and session cgroup associate
+   the installed Des compositor with the installed shell while the greeter is visible.
 6. Renaming the mounted root subvolume from the top-level mount, and
    `renameat2(RENAME_EXCHANGE)` on two btrfs subvolumes.
 7. apt's hook protocol details on Ubuntu 26.04 (the parser tolerates versions

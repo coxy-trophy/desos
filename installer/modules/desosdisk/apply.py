@@ -1,8 +1,7 @@
 """Writing a plan to a disk, and what the later Calamares jobs are told about it.
 
-The commands are built as lists first (commands()), so tests read exactly what
-would run without running it; run() then executes them through a runner the
-Calamares job passes in. Nothing here decides the layout: that is plan.py.
+The commands are built as lists first (commands()), so the disk job can run
+them against its exclusive mapping and report progress. Nothing here decides the layout: that is plan.py.
 """
 from plan import PlanError
 
@@ -20,7 +19,7 @@ def partition_path(disk, number):
     return f"{disk}{'p' if disk[-1].isdigit() else ''}{number}"
 
 
-def refuse_unsafe(disk, probed):
+def refuse_unsafe(disk, sequence, probed):
     """The disk must be one the probe offered as usable: never the live USB,
     never a read-only or too-small disk, never a name typed elsewhere."""
     match = [d for d in probed if d["path"] == disk]
@@ -28,41 +27,24 @@ def refuse_unsafe(disk, probed):
         raise PlanError(f"{disk} is not a disk this installer found")
     if not match[0]["usable"]:
         raise PlanError(f"{disk} cannot be used: {match[0]['why_not']}")
+    if not sequence or match[0]["sequence"] != sequence:
+        raise PlanError("The selected disk was disconnected or changed. Restart the installer and select it again.")
     return match[0]
 
 
-def commands(disk, parts, script, existing_partitions):
-    """Everything that is run, in order, to put `parts` on `disk`.
+def commands(disk, parts, script):
+    """Partition and format the job's private mapping of the confirmed disk.
 
-    `existing_partitions` are the disk's partitions now (from the probe): their
-    swap is switched off and their mounts released, then their signatures are
-    wiped so nothing old is found again on the new partitions."""
-    steps = []
-    for old in existing_partitions:
-        steps.append((["swapoff", old], True))      # may not be swap: failure is fine
-        steps.append((["umount", "--recursive", old], True))
-    for old in existing_partitions:
-        steps.append((["wipefs", "--all", "--force", old], True))
-    steps.append((["wipefs", "--all", "--force", disk], False))
-    steps.append((["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk], False, script))
-    steps.append((["udevadm", "settle"], False))
+    sfdisk checks for a busy device and wipes colliding disk/partition
+    signatures as part of writing the new GPT. Every command must succeed.
+    """
+    steps = [(["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk], script),
+             (["udevadm", "settle"], None)]
     for number, part in enumerate(parts, start=1):
         if part.filesystem:
-            steps.append((MAKE[part.filesystem](partition_path(disk, number), part.label), False))
-    steps.append((["udevadm", "settle"], False))
+            steps.append((MAKE[part.filesystem](partition_path(disk, number), part.label), None))
+    steps.append((["udevadm", "settle"], None))
     return steps
-
-
-def run(steps, runner):
-    """Runs each step; `runner(argv, stdin)` raises on failure. Steps marked
-    as allowed to fail (switching off swap that is not swap) are not checked."""
-    for step in steps:
-        argv, may_fail, *stdin = step
-        try:
-            runner(argv, stdin[0] if stdin else None)
-        except Exception:
-            if not may_fail:
-                raise
 
 
 def global_partitions(disk, parts, uuid_of):

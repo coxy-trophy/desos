@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+"""Inspect a DesOS installation or recover it from independent boot media."""
+import argparse
+import contextlib
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+import desos_undo as undo
+
+
+def call(*args):
+    return subprocess.run([str(a) for a in args], text=True, check=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+@contextlib.contextmanager
+def mounted(device, directory, options):
+    directory.mkdir()
+    call('mount', '-o', options, device, directory)
+    try:
+        yield directory
+    finally:
+        call('umount', directory)
+
+
+def field(device, key):
+    return call('blkid', '-s', key, '-o', 'value', device)
+
+
+def inside(root, *parts):
+    """Only follow real directories on this mount, never links into the rescue environment."""
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError(f'unexpected symbolic link at {path.name}')
+    return path
+
+
+def identity(root):
+    release = inside(root, 'usr', 'lib', 'os-release')
+    return release.is_file() and any(line in ('ID=desos', 'ID="desos"', "ID='desos'")
+                                     for line in release.read_text().splitlines())
+
+
+def repair(root, medium=Path('/rescue')):
+    release = (medium / 'release').read_text().strip()
+    boot = inside(root, 'boot')
+    kernel = inside(boot, 'vmlinuz-' + release)
+    initrd = inside(boot, 'initrd.img-' + release)
+    modules = inside(root, 'usr', 'lib', 'modules', release)
+    if not modules.is_dir():
+        # Older roots use an actual /lib directory.
+        modules = inside(root, 'lib', 'modules', release) if not (root / 'lib').is_symlink() else modules
+    if not modules.is_dir() or not initrd.is_file() or initrd.stat().st_size == 0:
+        raise ValueError('this installation lacks the matching initrd or modules for ' + release)
+    if not boot.is_dir() or (kernel.exists() and not kernel.is_file()):
+        raise ValueError('unexpected boot layout')
+    # Filesystems mounted separately at /boot are outside the preview layout.
+    fstab = inside(root, 'etc', 'fstab')
+    for line in fstab.read_text().splitlines():
+        words = line.split('#')[0].split()
+        if len(words) >= 2 and words[1] == '/boot':
+            raise ValueError('separate /boot needs manual recovery')
+    source = medium / kernel.name
+    def digest(path):
+        with path.open('rb') as handle:
+            return hashlib.file_digest(handle, 'sha256').digest()
+    # GRUB can fail to read a Btrfs extent whose bytes Linux reads correctly.
+    # Always write a new inode before replacing the installed kernel.
+    with tempfile.NamedTemporaryFile(dir=boot, prefix='.desos-recovery-', delete=False) as handle:
+        stage = Path(handle.name)
+        try:
+            with source.open('rb') as reader:
+                shutil.copyfileobj(reader, handle)
+            os.fchmod(handle.fileno(), 0o644)
+            handle.flush()
+            os.fsync(handle.fileno())
+            if digest(stage) != digest(source):
+                raise ValueError('kernel copy failed verification')
+            os.replace(stage, kernel)
+            directory = os.open(boot, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            stage.unlink(missing_ok=True)
+    return f'Restored {kernel.name} from the recovery medium.'
+
+
+def recover(args, temp):
+    device = args.device.resolve(strict=True)
+    if not device.is_relative_to('/dev') or not stat.S_ISBLK(device.stat().st_mode):
+        raise ValueError('select a block device reported by devices')
+    filesystem = field(device, 'TYPE')
+    if filesystem not in ('ext4', 'btrfs'):
+        raise ValueError('supported DesOS root filesystems are ext4 and Btrfs')
+    uuid = field(device, 'UUID')
+    if not uuid:
+        raise ValueError('filesystem has no UUID')
+    # Keep one mount from identification through the write. A reused device name cannot redirect it.
+    btrfs = filesystem == 'btrfs'
+    inspect = args.command == 'inspect'
+    if not inspect and subprocess.run(['findmnt', '-rn', '-S', 'UUID=' + uuid],
+                                      stdout=subprocess.DEVNULL).returncode == 0:
+        raise ValueError('filesystem already mounted; unmount before offline recovery')
+    print(f'DesOS recovery target {device} ({filesystem}, UUID {uuid})', flush=True)
+    if not inspect:
+        print(f'To {args.command} on this filesystem, type its full UUID.', flush=True)
+        if input().strip() != uuid:
+            raise ValueError('confirmation did not match')
+    options = ('subvolid=5,' if btrfs else '') + 'nodev,nosuid,noexec,ro'
+    # Skip journal replay during a passive inspection. nologreplay is a per-filesystem
+    # option that cannot be turned off by a Btrfs remount; write actions mount normally.
+    if inspect:
+        options += ',rescue=nologreplay' if btrfs else ',noload'
+    with mounted(device, temp / 'disk', options) as top:
+        root = inside(top, '@') if btrfs else top
+        fsid = call('findmnt', '-M', top, '-n', '-o', 'UUID')
+        if fsid != uuid:
+            raise ValueError('mounted a different filesystem')
+        valid_root = identity(root)
+        if not valid_root and not (btrfs and not root.exists()):
+            raise ValueError('the selected filesystem does not contain an identifiable DesOS root')
+        host = undo.Host(root=temp, runtime=temp / 'runtime')
+        cfg = undo.load_config(host)
+        if args.command == 'repair-kernel' and not valid_root:
+            raise ValueError('a root to repair is required')
+        with contextlib.ExitStack() as mounts:
+            snaps = inside(top, '@snapshots') if btrfs else None
+            has_snapshots = snaps is not None and snaps.is_dir()
+            if has_snapshots:
+                # No path from the offline snapshot store may point outside this mount.
+                state = inside(snaps, '.desos-undo')
+                for directory in (state, inside(state, 'grub')):
+                    if directory.is_dir():
+                        for entry in directory.iterdir():
+                            if entry.is_symlink():
+                                raise ValueError('unexpected link in snapshot state')
+                for entry in snaps.iterdir():
+                    if entry.name.isdecimal():
+                        inside(snaps, entry.name, 'info.json')
+                        inside(snaps, entry.name, 'snapshot')
+                mounts.enter_context(mounted(snaps, temp / '.snapshots', 'bind'))
+            if inspect:
+                if not btrfs:
+                    print('ext4 has no snapshots. repair-kernel can restore the matching DesOS kernel.')
+                    return
+                infos = undo.list_snapshots(host) if has_snapshots else []
+                for info in infos:
+                    kernel = undo.preferred_kernel(host, info)
+                    print(f"Snapshot {info['id']}  {info.get('kind', '')}  {kernel or 'no bootable DesOS kernel'}")
+                if not infos:
+                    print('No recovery snapshots.')
+                return
+            if args.command == 'restore':
+                if not has_snapshots:
+                    raise ValueError('snapshot restore requires a DesOS Btrfs snapshot store')
+                snapshot = undo.get_snapshot(host, args.snapshot)
+                tree = undo.snapshot_tree(host, snapshot['id'])
+                if not identity(tree) or not undo.preferred_kernel(host, snapshot):
+                    raise ValueError('snapshot has no bootable DesOS installation')
+            call('mount', '-o', 'remount,rw,nodev,nosuid,noexec', top)
+            if has_snapshots:
+                call('mount', '-o', 'remount,bind,rw,nodev,nosuid,noexec', temp / '.snapshots')
+            if args.command == 'repair-kernel':
+                print(repair(root))
+                if has_snapshots:
+                    with undo.locked(host):
+                        undo.write_grub_menus(host, cfg, uuid)
+                menu = undo.ensure_desos_boot_menu(root, uuid, subvolume='@' if btrfs else None)
+                if menu['changed']:
+                    print('Installed a DesOS-only boot menu.')
+            else:
+                found = undo.Probe()
+                found.uuid, found.device = uuid, str(device)
+                with undo.locked(host):
+                    record = undo.rollback(host, cfg, found, args.snapshot, 'from DesOS recovery media', mounted_top=top)
+                    undo.write_grub_menus(host, cfg, uuid)
+                print(f"Restored snapshot {record['target']}.")
+                if record['undo'] is not None:
+                    print(f"Previous root retained as snapshot {record['undo']}.")
+            print('Remove the recovery medium and restart.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='command', required=True)
+    actions.add_parser('devices')
+    for verb in ('inspect', 'restore', 'repair-kernel'):
+        action = actions.add_parser(verb)
+        action.add_argument('device', type=Path)
+        if verb == 'restore':
+            action.add_argument('snapshot', type=int)
+    args = parser.parse_args()
+    if args.command == 'devices':
+        print(call('lsblk', '--properties-by', 'blkid', '-o', 'NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS'))
+        return
+    if not Path('/rescue/release').is_file() or os.geteuid() != 0:
+        raise ValueError('boot DesOS recovery media to use this action')
+    with tempfile.TemporaryDirectory(dir='/run', prefix='desos-rescue-') as temp:
+        recover(args, Path(temp))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, EOFError, undo.UndoError, subprocess.CalledProcessError) as error:
+        sys.exit('DesOS recovery: ' + str(error))
