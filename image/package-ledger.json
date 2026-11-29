@@ -17,6 +17,13 @@
     },
     {
       "architecture": "amd64",
+      "package": "des-ui",
+      "recorded": "T-054 verified desktop packages (2026-11-27)",
+      "sha256": "7b9e1e46f2b1d4c11a38cff42714c318ba6c9c5da245d8f6d8b395d96d4e02ee",
+      "version": "0.2.0+dev202611271335.g1b43189"
+    },
+    {
+      "architecture": "amd64",
       "package": "des-ui-greeter",
       "recorded": "DesOS 0.1 Preview image repository (2026-11-10)",
       "sha256": "2a4724d5faf70f888f3ba6e7dc3c11402f6fbab8133eaaea2d7746595984343c",
@@ -28,6 +35,13 @@
       "recorded": "repository build 2026-11-14",
       "sha256": "99915bde7590d56b4a462501876fcad609718fb2ecfdccf814c9f35e18786da1",
       "version": "0.2.0"
+    },
+    {
+      "architecture": "amd64",
+      "package": "des-ui-greeter",
+      "recorded": "T-054 verified desktop packages (2026-11-27)",
+      "sha256": "495ed4c705a49e2245b1facd8d9dc6dc73daa7cf8fac75b5a0cb0c47c3bfdfce",
+      "version": "0.2.0+dev202611271335.g1b43189"
     },
     {
       "architecture": "amd64",
@@ -45,6 +59,13 @@
     },
     {
       "architecture": "amd64",
+      "package": "des-ui-music",
+      "recorded": "T-054 verified desktop packages (2026-11-27)",
+      "sha256": "38b9d32502bf86ae95e8800b3b2748997bea607a4f490ac756f10493eb6ab838",
+      "version": "0.2.0+dev202611271335.g1b43189"
+    },
+    {
+      "architecture": "amd64",
       "package": "des-ui-plymouth",
       "recorded": "DesOS 0.1 Preview image repository (2026-11-10)",
       "sha256": "1f83fa964c3cabd68d2f91b5f5a52cac2f6131451fd5445a288cda304e173535",
@@ -56,6 +77,13 @@
       "recorded": "repository build 2026-11-14",
       "sha256": "0f68c94abab1036df36fc947189a7fab65bc50d1cbf8c6da9226f456284b416b",
       "version": "0.2.0"
+    },
+    {
+      "architecture": "amd64",
+      "package": "des-ui-plymouth",
+      "recorded": "T-054 verified desktop packages (2026-11-27)",
+      "sha256": "15448bd2c3f904cda7cf3417c2d82fcf7d16a45cf93136797a35d7e884afba42",
+      "version": "0.2.0+dev202611271335.g1b43189"
     },
     {
       "architecture": "all",
