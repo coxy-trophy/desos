@@ -322,7 +322,7 @@ class PristineSystemTests(VerifyCase):
         self.assertEqual(self.by_id['kernel.image']['details']['method'], 'signed-sha256')
         self.assertEqual(self.by_id['kernel.config']['details']['method'], 'signed-sha256')
         files = self.by_id['packages.files']['details']
-        self.assertEqual(files['files'], 10)  # nine regular files and one symlink
+        self.assertEqual(files['files'], 11)  # ten regular files and one symlink
         self.assertEqual(list(self.scratch.iterdir()), [], 'temporary keyring must be removed')
 
     def test_quick_check_skips_the_expensive_checks_and_says_so(self):
