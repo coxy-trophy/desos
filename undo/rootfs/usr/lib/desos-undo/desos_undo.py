@@ -163,15 +163,6 @@ def outside_root(path, root, snapshots):
                     for base in (Path(root), Path(snapshots))))
 
 
-def separate_home(host, uuid, root, snapshots):
-    home = findmnt(host, '/home')
-    if not home or not home.get('uuid'):
-        return False
-    if home['uuid'] != uuid:
-        return True
-    return home.get('fstype') == 'btrfs' and outside_root(home.get('fsroot') or '', root, snapshots)
-
-
 def home_entry(tree, uuid, root, snapshots):
     """Identify the standard persistent /home mount inside a mounted or offline root."""
     fstab = tree / 'etc/fstab'
@@ -197,6 +188,21 @@ def home_entry(tree, uuid, root, snapshots):
                 '/' + volumes[0].lstrip('/'), root, snapshots):
             return None
     return source.lower(), filesystem, tuple('/' + v.lstrip('/') for v in volumes), tuple(ids)
+
+
+def separate_home(host, uuid, root, snapshots):
+    home = findmnt(host, '/home')
+    configured = home_entry(host.path('/'), uuid, root, snapshots)
+    if not home or not home.get('uuid') or not configured:
+        return False
+    device, filesystem, volumes, _ = configured
+    mounted_root = home.get('fsroot') or ''
+    if device != 'uuid=' + home['uuid'].lower() or filesystem != home.get('fstype'):
+        return False
+    if volumes and volumes != (mounted_root,):
+        return False
+    return (home['uuid'].lower() != uuid.lower()
+            or (filesystem == 'btrfs' and outside_root(mounted_root, root, snapshots)))
 
 
 def snapshot_home(tree, cfg, uuid):
@@ -943,9 +949,14 @@ def grub_snapshots(host, cfg, uuid, good=None):
     keep = [token for token in host.cmdline()
             if SAFE_TOKEN.fullmatch(token) and token not in ('ro', 'rw')
             and not token.startswith(('BOOT_IMAGE=', 'root=', 'rootflags=', 'initrd=', 'desos.undo.'))]
-    bootable = [(info, kernel) for info in list_snapshots(host)
-                if snapshot_home(snapshot_tree(host, info['id']), cfg, uuid)
-                and (kernel := preferred_kernel(host, info))]
+    current_home = home_entry(host.path('/'), uuid, '/' + cfg.get('layout', 'root_subvolume'), snap_sub)
+    bootable = []
+    for info in list_snapshots(host):
+        kernel = preferred_kernel(host, info)
+        if kernel:
+            home = snapshot_home(snapshot_tree(host, info['id']), cfg, uuid)
+            if home and (current_home is None or home == current_home):
+                bootable.append((info, kernel))
     if good is None:
         good = read_json(host.path(STATE + '/good.json'), {}).get('id')
     eligible_good = next((info['id'] for info, kernel in bootable if info['id'] == good and info.get('kind') == 'boot-good'), '')

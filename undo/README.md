@@ -27,7 +27,7 @@ Build the first packaged release in a user-owned directory:
 python3 image/undo_package.py build --output "$HOME/desos-packages"
 ```
 
-Install `desos-undo_1.0_all.deb` from this directory through the administrator's
+Install `desos-undo_1.1_all.deb` from this directory through the administrator's
 normal package workflow. On a legacy image whose configuration files came from
 the image itself, dpkg may ask about local configuration. Keep the installed
 copy to preserve local settings. The previous `require_session` setting is

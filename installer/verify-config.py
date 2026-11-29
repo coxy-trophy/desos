@@ -14,7 +14,7 @@ def verify_sequence(source, settings_path, modules, upstream, *, automatic):
                  for entry in settings.get('instances', [])}
     steps = [name for phase in settings['sequence'] for names in phase.values() for name in names]
     jobs = [name for phase in settings['sequence'] for name in phase.get('exec', [])]
-    if settings['dont-chroot'] or settings['prompt-install'] is automatic:
+    if settings['dont-chroot'] or settings['prompt-install'] != (not automatic):
         raise ValueError(f'{settings_path}: wrong target chroot or confirmation settings')
     if automatic:
         if not jobs or jobs[0] != 'desosdisk' or 'partition' in steps or jobs[-1] != 'desosdiskrelease':
