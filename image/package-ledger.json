@@ -108,6 +108,13 @@
     },
     {
       "architecture": "all",
+      "package": "desos-undo",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "5930e8d85bb7215cce637c4673e7d0dd08f012508b69a3618170fc0da753dd6f",
+      "version": "1.1"
+    },
+    {
+      "architecture": "all",
       "package": "desos-verify",
       "recorded": "repository build 2026-11-13",
       "sha256": "f5e732f397100add16eb888a92cc697111ce8c601787c731c8bf50f59aa401e5",
@@ -128,11 +135,25 @@
       "version": "2.2"
     },
     {
+      "architecture": "all",
+      "package": "desos-verify",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "76130a4a88fca8bac64d168c3ff8bdbefa5e9552e065d9c7d7bbf3fe94702aa3",
+      "version": "2.5"
+    },
+    {
       "architecture": "amd64",
       "package": "linux-headers-6.18.62-desos",
       "recorded": "DesOS 0.1 Preview image repository (2026-11-10)",
       "sha256": "ca49d1e0da0ff1b58077f13ef75380f411061261522a956af8fc11cf15f6489f",
       "version": "6.18.62-1desos1"
+    },
+    {
+      "architecture": "amd64",
+      "package": "linux-headers-6.18.62.2-desos",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "5ce5cd4b373f3716406a4709d7dca54878b6900dc6315f4e8de9c674c7eef92e",
+      "version": "6.18.62-1desos2"
     },
     {
       "architecture": "amd64",
@@ -143,6 +164,13 @@
     },
     {
       "architecture": "amd64",
+      "package": "linux-headers-desos",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "10ecc1d790494a93bcc0f4fa4079d89facffbe657420d4c686b17a86a94de943",
+      "version": "6.18.62-1desos2+meta1"
+    },
+    {
+      "architecture": "amd64",
       "package": "linux-image-6.18.62-desos",
       "recorded": "DesOS 0.1 Preview image repository (2026-11-10)",
       "sha256": "8411c4900535a0ce2981a7f9e8b44e2b5f428f9add689d48b84f422a4a490c01",
@@ -150,10 +178,24 @@
     },
     {
       "architecture": "amd64",
+      "package": "linux-image-6.18.62.2-desos",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "5d6f56d709fb3ab94e5837518c8e16185de2863b71da3e20e3fa37c36fc2a0c7",
+      "version": "6.18.62-1desos2"
+    },
+    {
+      "architecture": "amd64",
       "package": "linux-image-desos",
       "recorded": "repository build 2026-11-13",
       "sha256": "73564a93aba54deba084c3338ff3484b81b7f13bd44c6b33c51f15926d8719d9",
       "version": "6.18.62-1desos1"
+    },
+    {
+      "architecture": "amd64",
+      "package": "linux-image-desos",
+      "recorded": "T-074 audit fixes and verified native kernel build (2026-11-29)",
+      "sha256": "bb16f85b03c74a035d99a719f05df90504dbe7cea712be067032ee34ac131bac",
+      "version": "6.18.62-1desos2+meta1"
     }
   ],
   "schema": "desos-package-ledger-v1"
