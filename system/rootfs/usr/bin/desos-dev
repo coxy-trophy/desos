@@ -27,6 +27,7 @@ REPOSITORY = 'https://github.com/coxy-trophy/des-ui.git'
 # Where `publish` uploads and `follow` reads by default: a release of the DesOS repository.
 RELEASES = 'coxy-trophy/desos'
 TAG = 'updates'
+CHANNEL_PACKAGE_ASSET = re.compile(r'des-ui(?:-music|-greeter|-plymouth)?_[0-9][A-Za-z0-9._-]*_dev(?:[0-9]{12}|[0-9]{20})\.g[0-9a-f]{9}_(?:amd64|all)\.deb')
 SOURCE = Path.home() / 'des-ui'
 PACKAGES = ('des-ui', 'des-ui-music', 'des-ui-greeter', 'des-ui-plymouth')
 CHANNEL = Path('/var/lib/desos-dev/channel')
@@ -47,9 +48,9 @@ def sudo(*command):
 
 
 def dev_version(base, stamp, commit):
-    """A version above `base` and above every earlier build: base+devYYYYMMDDHHMM.gSHA.
+    """A version above `base` and above every earlier build: base+devYYYYMMDDHHMMSSffffff.gSHA.
     An official release of the next version still sorts above it."""
-    return f'{base}+dev{stamp:%Y%m%d%H%M}.g{commit[:9]}'
+    return f'{base}+dev{stamp:%Y%m%d%H%M%S%f}.g{commit[:9]}'
 
 
 def cargo_version(source):
@@ -61,7 +62,7 @@ def cargo_version(source):
 
 
 def ensure_toolchain():
-    if shutil.which('cargo') and run(['cargo', '--version'], capture_output=True).returncode == 0:
+    if shutil.which('cargo') and subprocess.run(['cargo', '--version'], capture_output=True).returncode == 0:
         return
     say('installing the stable Rust toolchain (rustup, once)')
     run(['rustup', 'default', 'stable'])
@@ -150,7 +151,8 @@ def publish(repo, tag):
                      capture_output=True, text=True).stdout.split()
         keep = {path.name for path in assets}
         for name in sorted(set(listed) - keep):
-            run(['gh', 'release', 'delete-asset', tag, name, '--repo', repo, '--yes'])
+            if CHANNEL_PACKAGE_ASSET.fullmatch(name):
+                run(['gh', 'release', 'delete-asset', tag, name, '--repo', repo, '--yes'])
     say(f'published: https://github.com/{repo}/releases/download/{tag}')
 
 

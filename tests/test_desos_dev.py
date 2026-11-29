@@ -5,7 +5,10 @@ import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 TREE = Path(__file__).resolve().parents[1] / 'system/rootfs'
 
@@ -30,7 +33,7 @@ def newer(a, b):
 class DevVersionTests(unittest.TestCase):
     def test_version_names_the_time_and_commit(self):
         stamp = datetime.datetime(2026, 11, 14, 9, 30, tzinfo=datetime.timezone.utc)
-        self.assertEqual(dev.dev_version('0.2.0', stamp, 'abcdef1234567890'), '0.2.0+dev202611140930.gabcdef123')
+        self.assertEqual(dev.dev_version('0.2.0', stamp, 'abcdef1234567890'), '0.2.0+dev20261114093000000000.gabcdef123')
 
     @unittest.skipUnless(HAS_DPKG, 'dpkg not installed')
     def test_dev_builds_sort_above_the_release_and_below_the_next(self):
@@ -39,6 +42,19 @@ class DevVersionTests(unittest.TestCase):
         self.assertTrue(newer(early, '0.2.0'))
         self.assertTrue(newer(later, early), 'the time decides, not the commit')
         self.assertTrue(newer('0.2.1', later))
+
+    def test_builds_of_the_same_revision_in_one_minute_have_distinct_versions(self):
+        early = datetime.datetime(2026, 11, 14, 9, 30, 1, 12)
+        later = early + datetime.timedelta(microseconds=1)
+        commit = 'a' * 40
+        self.assertNotEqual(dev.dev_version('0.2.0', early, commit), dev.dev_version('0.2.0', later, commit))
+
+    def test_unconfigured_rustup_proxy_does_not_abort_setup(self):
+        with patch.object(dev.shutil, 'which', return_value='/usr/bin/cargo'), \
+                patch.object(dev.subprocess, 'run', return_value=SimpleNamespace(returncode=1)), \
+                patch.object(dev, 'run') as run:
+            dev.ensure_toolchain()
+        run.assert_called_once_with(['rustup', 'default', 'stable'])
 
     def test_cargo_version_is_read_from_the_shell_crate(self):
         import tempfile
@@ -82,6 +98,62 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(channel.asset_name('des-ui_1:0.2~rc1_amd64.deb'), 'des-ui_1_0.2_rc1_amd64.deb')
         self.assertEqual(channel.flat_filenames(b'Package: des-ui\nFilename: ./des-ui_0.2.0_amd64.deb\nSize: 1\n'),
                          b'Package: des-ui\nFilename: des-ui_0.2.0_amd64.deb\nSize: 1\n')
+
+    def test_publishing_prunes_only_old_developer_package_assets(self):
+        stale = 'des-ui_0.2.0_dev202611140930.gabcdef123_amd64.deb'
+        unrelated = 'DesOS-Installer.iso'
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if 'export' in command:
+                (Path(command[-1]) / 'InRelease').touch()
+            listing = f'InRelease\n{stale}\n{unrelated}\n' if '--jq' in command else ''
+            return SimpleNamespace(returncode=0, stdout=listing)
+
+        with patch.object(dev, 'run', side_effect=run):
+            dev.publish('fixture/desos', 'updates')
+        self.assertEqual([command[4] for command in calls if 'delete-asset' in command], [stale])
+
+    def test_signing_failure_preserves_active_channel_and_success_migrates_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live = root / 'channel'
+            live.mkdir()
+            old_metadata = {'Packages': b'old index', 'Release': b'old release', 'InRelease': b'old signature'}
+            for name, contents in old_metadata.items():
+                (live / name).write_bytes(contents)
+            input_dir = root / 'input'
+            input_dir.mkdir()
+            deb = input_dir / 'des-ui_0.2.0_amd64.deb'
+            deb.write_bytes(b'first build')
+            fields = 'Package: des-ui\nVersion: 0.2.0\nArchitecture: amd64\n'
+
+            def run(arguments, **kwargs):
+                if arguments[0] == 'dpkg-deb':
+                    return SimpleNamespace(stdout=fields)
+                return SimpleNamespace(stdout=b'new index' if 'packages' in arguments else b'new release')
+
+            with patch.multiple(channel, BASE=root, CHANNEL=live), \
+                    patch.object(channel, 'fingerprint', return_value='fixture'), \
+                    patch.object(channel, 'run', side_effect=run), patch.object(channel, 'gpg') as sign:
+                sign.side_effect = subprocess.CalledProcessError(1, 'gpg')
+                with self.assertRaises(subprocess.CalledProcessError):
+                    channel.add([deb])
+                self.assertEqual({name: (live / name).read_bytes() for name in old_metadata}, old_metadata)
+                self.assertFalse((live / deb.name).exists())
+                self.assertFalse(list(root.glob('.channel-generation-*')))
+                sign.side_effect = None
+                sign.return_value = SimpleNamespace(stdout=b'new signature')
+                channel.add([deb])
+                self.assertTrue(live.is_symlink())
+                self.assertEqual((live / 'InRelease').read_bytes(), b'new signature')
+                self.assertEqual((live / deb.name).read_bytes(), b'first build')
+                deb.write_bytes(b'new payload at the same version')
+                with self.assertRaisesRegex(SystemExit, 'different bytes'):
+                    channel.add([deb])
+                self.assertEqual((live / deb.name).read_bytes(), b'first build')
+                self.assertEqual((live / 'Packages').read_bytes(), b'new index')
 
     def test_follow_defaults_to_the_desos_updates_release(self):
         self.assertEqual((dev.RELEASES, dev.TAG), ('coxy-trophy/desos', 'updates'))
