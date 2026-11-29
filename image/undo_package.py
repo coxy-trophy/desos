@@ -12,7 +12,7 @@ except ImportError:
     import debpackage
 
 PACKAGE = 'desos-undo'
-VERSION = '1.0'
+VERSION = '1.1'
 EPOCH = 1795737600
 SOURCE = Path(__file__).resolve().parents[1] / 'undo'
 TREE = SOURCE / 'rootfs'

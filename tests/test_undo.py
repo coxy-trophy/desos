@@ -87,6 +87,17 @@ class DegradeTests(unittest.TestCase):
         host.which = lambda name: None
         self.assertEqual(desos_undo.probe(host, desos_undo.load_config(host)).code, 'tools-missing')
 
+    def test_refuses_to_snapshot_without_a_persistent_separate_home(self):
+        machine = Machine()
+        self.addCleanup(machine.close)
+        safe_home = machine.mounts.pop('/home')
+        machine.write('home/alex/keep', 'personal')
+        self.assertFalse(machine.json('status')[1]['supported'])
+        self.assertEqual(machine.json('snapshot', '--reason', 'unsafe layout')[1]['code'], 'layout-unsupported')
+        machine.mounts['/home'] = safe_home
+        self.assertEqual(machine.json('snapshot', '--reason', 'hidden personal files')[1]['code'], 'layout-unsupported')
+        self.assertEqual(machine.snapshot_ids(), [])
+
     def test_mutating_commands_need_root(self):
         machine = Machine()
         self.addCleanup(machine.close)

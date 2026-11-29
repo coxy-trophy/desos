@@ -351,7 +351,7 @@ Rectangle {
                             visible: !(page.separateHome && page.homeFits)
                             text: !page.homeFits ? "This disk is too small for a separate /home."
                                 : page.filesystem === "btrfs" ? "Already kept apart: /home is its own subvolume and shares the free space. Undo never touches it."
-                                : "Your files live with the system. Turn this on to keep them through a reinstall."
+                                : "A separate /home partition uses part of this disk. Automatic installation erases all existing files and partitions, including /home."
                         }
                     }
                     MouseArea {

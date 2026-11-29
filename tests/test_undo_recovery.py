@@ -172,9 +172,22 @@ class Recovery(TestCase):
         self.assertEqual((env['desos_undo_action'], env['timeout']), ('menu', '-1'))
         self.assertEqual(env['default'], 'saved-entry')
 
+    def test_unsafe_or_different_snapshot_home_is_never_restored(self):
+        tree = self.m.top / '@snapshots/1/snapshot'
+        self.m.write('etc/keep-current', 'current')
+        (tree / 'home').mkdir(exist_ok=True)
+        file = tree / 'home/personal'
+        file.write_text('older file')
+        self.assertEqual(self.m.json('rollback', '1')[1]['code'], 'layout-unsupported')
+        self.assertNotIn('desos-undo-heal', undo.grub_snapshots(self.m.host, self.cfg, self.found.uuid))
+        file.unlink()
+        (tree / 'etc/fstab').write_text(f'UUID={self.found.uuid} /home btrfs defaults,subvol=/@alt-home 0 0\n')
+        self.assertEqual(self.m.json('rollback', '1')[1]['code'], 'layout-unsupported')
+        self.assertEqual((self.m.root / 'etc/keep-current').read_text(), 'current')
+
     def test_real_graphical_session_required_even_for_now_or_old_config(self):
         self.m.write('etc/desos-undo.conf', '[boot]\nrequire_session=no\n')
-        for key, bad in [('system', 'degraded'), ('greetd-enabled', 'disabled'),
+        for key, bad in [('system', 'starting'), ('greetd-enabled', 'disabled'),
                          ('default', 'rescue.target'), ('default', ''), ('sessions', '')]:
             with self.subTest(key=key), mock.patch.dict(self.m.systemd, {key: bad}):
                 self.assertEqual(self.m.json('boot-good', '--now')[1]['code'], 'not-ready')
@@ -194,6 +207,16 @@ class Recovery(TestCase):
         self.m.write('proc/710/cmdline', 'des-comp\0--backend\0winit\0')
         self.assertEqual(self.m.json('boot-good')[1]['code'], 'not-ready')
         self.assertEqual(undo.read_json(self.state / 'good.json')['id'], 1)
+
+    def test_unrelated_failed_unit_does_not_count_a_healthy_desktop_as_broken(self):
+        script = self.m.install_grub_cfg()
+        grub = Grub(self.m)
+        with mock.patch.dict(self.m.systemd, {'system': 'degraded'}):
+            for _ in range(4):
+                self.assertEqual(grub.boot(script)['desos_undo_action'], 'count')
+                self.assertTrue(self.m.json('boot-good')[1]['ok'])
+            with mock.patch.dict(self.m.systemd, {'active': 'failed'}):
+                self.assertEqual(self.m.json('boot-good')[1]['code'], 'not-ready')
 
     def test_greeter_shell_exiting_between_samples_and_foreign_boot(self):
         def replace_shell(seconds):

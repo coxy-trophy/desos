@@ -155,7 +155,11 @@ def recover(args, temp):
                 infos = undo.list_snapshots(host) if has_snapshots else []
                 for info in infos:
                     kernel = undo.preferred_kernel(host, info)
-                    print(f"Snapshot {info['id']}  {info.get('kind', '')}  {kernel or 'no bootable DesOS kernel'}")
+                    tree = undo.snapshot_tree(host, info['id'])
+                    status = kernel or 'no bootable DesOS kernel'
+                    if not undo.snapshot_home(tree, cfg, uuid):
+                        status = 'unsafe /home layout'
+                    print(f"Snapshot {info['id']}  {info.get('kind', '')}  {status}")
                 if not infos:
                     print('No recovery snapshots.')
                 return
@@ -166,6 +170,9 @@ def recover(args, temp):
                 tree = undo.snapshot_tree(host, snapshot['id'])
                 if not identity(tree) or not undo.preferred_kernel(host, snapshot):
                     raise ValueError('snapshot has no bootable DesOS installation')
+                candidate = undo.snapshot_home(tree, cfg, uuid)
+                if candidate is None or (root.is_dir() and undo.snapshot_home(root, cfg, uuid) != candidate):
+                    raise ValueError('snapshot must keep the same separate /home as the installed system')
             call('mount', '-o', 'remount,rw,nodev,nosuid,noexec', top)
             if has_snapshots:
                 call('mount', '-o', 'remount,bind,rw,nodev,nosuid,noexec', temp / '.snapshots')

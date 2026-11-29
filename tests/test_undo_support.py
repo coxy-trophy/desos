@@ -68,6 +68,7 @@ class Machine:
             (self.top / name).mkdir(parents=True)
         self.write('etc/os-release', 'ID=desos\n')
         self.write('etc/hostname', 'desos\n')
+        self.write('etc/fstab', f'UUID={ROOT_UUID} /home btrfs defaults,subvol=/@home 0 0\n')
         self.write('var/lib/dpkg/status', STATUS)
         self.write('proc/cmdline', 'BOOT_IMAGE=/@/boot/vmlinuz-6.18.62-desos root=UUID=%s ro rootflags=subvol=@ quiet splash%s\n'
                    % (ROOT_UUID, ' boot=casper' if live else ''))
@@ -87,6 +88,8 @@ class Machine:
         (self.root / '.snapshots').symlink_to(self.top / '@snapshots')
         self.mounts = {'/': {'target': '/', 'source': '/dev/vda2[/@]', 'fstype': fstype, 'uuid': ROOT_UUID, 'fsroot': '/@'}}
         if fstype == 'btrfs':
+            self.mounts['/home'] = {'target': '/home', 'source': '/dev/vda2[/@home]', 'fstype': 'btrfs',
+                                    'uuid': ROOT_UUID, 'fsroot': '/@home'}
             self.mounts['/.snapshots'] = {'target': '/.snapshots', 'source': '/dev/vda2[/@snapshots]', 'fstype': 'btrfs',
                                           'uuid': ROOT_UUID, 'fsroot': '/@snapshots'}
         else:

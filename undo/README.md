@@ -12,7 +12,7 @@ stops starting goes back to its last working state by itself.
 - GRUB counts starts that never reached the sign-in screen. After three in a
   row it starts the last known-good snapshot, which makes itself permanent,
   restarts, and tells the user what happened.
-- Home directories are never part of a snapshot or a rollback.
+- Undo requires a separate mounted `/home`. It refuses snapshots containing home files and rollbacks that change which filesystem or subvolume supplies `/home`.
 
 **Status: nothing here has been booted.** The logic is covered by host-safe
 unit tests (fake btrfs, real GRUB syntax checker, a GRUB-script interpreter for
