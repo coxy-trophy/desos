@@ -73,6 +73,12 @@ key, not a production one.
 | `state.live-session` | yes | `boot=casper` on the kernel command line | never; reports `live` / `installed` |
 | `state.root-filesystem` | yes | filesystem type of `/` (btrfs or ext4 when installed, overlay when live) | never; another filesystem is *unknown* because only those are validated |
 
+The full check records byte differences in the generated `depmod` alias,
+dependency, and symbol indexes separately. It still checks that each index
+shipped by the kernel package is a regular file with its expected mode, and
+reports missing indexes. The kernel image, module files, and static module
+metadata keep their normal integrity checks.
+
 Conventions that consumers should know:
 
 - **Nothing unsigned is trusted.** If the manifest signature does not verify,
