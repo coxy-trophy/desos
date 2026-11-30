@@ -87,11 +87,20 @@ class CleanupTests(unittest.TestCase):
     def test_removes_live_privileges_and_account_preserves_new_user(self):
         for name in ("etc/sudoers.d/90-desos-live", "etc/sudoers.d/casper", "etc/polkit-1/rules.d/49-desos-live-installer.rules", "etc/casper.conf", "usr/lib/desos/live-session", "etc/initramfs-tools/conf.d/desos-live", "usr/share/initramfs-tools/scripts/casper-bottom/99-desos-live", "home/desos/.ssh/authorized_keys", "root/.ssh/authorized_keys", "etc/ssh/ssh_host_ed25519_key", "etc/systemd/system/getty@tty1.service.d/autologin.conf"):
             self.write(name, "live state")
+        installer_entries = (
+            "usr/share/applications/desos-installer.desktop",
+            "usr/share/applications/desos-installer-manual.desktop",
+            "usr/share/desos/calamares-manual/calamares/settings.conf",
+        )
+        for entry in installer_entries:
+            self.write(entry, "live installer")
         self.write("etc/greetd/config.toml", '[initial_session]\nuser="desos"\n')
         self.clean()
         self.assertNotIn("desos:", (self.root / "etc/passwd").read_text())
         self.assertNotIn("desos:", (self.root / "etc/shadow").read_text())
         self.assertFalse((self.root / "home/desos").exists())
+        for entry in installer_entries:
+            self.assertFalse((self.root / entry).exists())
         self.assertFalse((self.root / "etc/sudoers.d/90-desos-live").exists())
         self.assertFalse((self.root / "etc/sudoers.d/casper").exists())
         self.assertFalse((self.root / "etc/polkit-1/rules.d/49-desos-live-installer.rules").exists())

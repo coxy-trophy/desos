@@ -88,6 +88,19 @@ echo done
             self.assertEqual(self.mod.report(self.mod.snapshot(root), start + datetime.timedelta(hours=1), root),
                              ['It changed no package sources, keys or packages.'])
 
+    def test_report_detects_changed_bytes_with_an_unchanged_size_and_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            source = root / 'etc/apt/sources.list'
+            source.parent.mkdir(parents=True)
+            source.write_text('first\n')
+            old = source.stat()
+            before = self.mod.snapshot(root)
+            source.write_text('other\n')
+            os.utime(source, ns=(old.st_atime_ns, old.st_mtime_ns))
+            self.assertEqual(self.mod.changes(before, self.mod.snapshot(root)),
+                             ([], ['etc/apt/sources.list'], []))
+
     def test_only_the_commands_own_view_says_ubuntu(self):
         if not all(original.is_file() for original, _ in self.mod.ORIGINALS):
             self.skipTest('this system keeps no Ubuntu originals')

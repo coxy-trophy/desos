@@ -19,6 +19,6 @@ fi
 debootstrap --arch=amd64 --variant=minbase \
     --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
     --components=main,universe,restricted,multiverse \
-    --include=ca-certificates,gnupg,locales,systemd-sysv,dbus,dbus-user-session,libpam-systemd \
+    --include=ca-certificates,locales,systemd-sysv,dbus,dbus-user-session,libpam-systemd \
     resolute "$root" http://archive.ubuntu.com/ubuntu
 touch "$root/.desos-bootstrap-complete"

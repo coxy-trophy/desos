@@ -16,6 +16,9 @@ The DesOS archive key is never used here: a key that can only sign this
 machine's own builds of DEs-UI is all a developer channel needs.
 """
 import argparse
+import ctypes
+import filecmp
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -72,16 +75,15 @@ def fingerprint():
 def init():
     BASE.mkdir(mode=0o755, exist_ok=True)
     GNUPG.mkdir(mode=0o700, exist_ok=True)
-    CHANNEL.mkdir(mode=0o755, exist_ok=True)
     if fingerprint() is None:
         host = os.uname().nodename
         gpg('--quick-generate-key', '--passphrase', '', f'DesOS developer channel ({host})', 'ed25519', 'sign', 'never')
     key = fingerprint()
     exported = gpg('--export', key, capture_output=True).stdout
+    add([])
     write(KEYRING, exported, 0o644)
     write(SOURCE, source_text().encode(), 0o644)
     write(PIN, PIN_TEXT.encode(), 0o644)
-    index()
     return key
 
 
@@ -118,36 +120,80 @@ def prune(names, keep=KEEP):
     return sorted(doomed)
 
 
+def promote(stage):
+    # Rename the pointer atomically. The first upgrade can exchange it with the
+    # real channel directory left by older releases without an absent-path gap.
+    previous = CHANNEL.resolve() if CHANNEL.is_symlink() else None
+    with tempfile.TemporaryDirectory(prefix='.channel-switch-', dir=BASE) as switch:
+        pointer = Path(switch) / 'channel'
+        pointer.symlink_to(stage, target_is_directory=True)
+        if CHANNEL.is_dir() and not CHANNEL.is_symlink():
+            libc = ctypes.CDLL(None, use_errno=True)
+            result = libc.renameat2(-100, os.fsencode(pointer), -100, os.fsencode(CHANNEL), 2)
+            if result != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(CHANNEL))
+        else:
+            os.replace(pointer, CHANNEL)
+    # Leave the immediately preceding generation available to readers that
+    # opened it before the switch. Remove only our own older generations.
+    for candidate in BASE.glob('.channel-generation-*'):
+        if candidate not in (stage, previous) and candidate.is_dir() and not candidate.is_symlink():
+            shutil.rmtree(candidate, ignore_errors=True)
+
+
 def add(debs):
     if fingerprint() is None:
         raise SystemExit('desos-dev-channel: run "desos-dev setup" first')
-    for deb in debs:
-        path = Path(deb)
-        if not PACKAGE.match(path.name) or path.is_symlink() or not path.is_file():
-            raise SystemExit(f'desos-dev-channel: not a DEs-UI package: {deb}')
-        fields = run(['dpkg-deb', '--field', str(path), 'Package', 'Version'], capture_output=True, text=True).stdout
-        package = PACKAGE.match(path.name)
-        if f'Package: {package.group(1)}' not in fields or f'Version: {package.group(2)}' not in fields:
-            raise SystemExit(f'desos-dev-channel: {path.name} does not hold what its name says')
-    for deb in debs:
-        target = CHANNEL / Path(deb).name
-        shutil.copyfile(deb, target)
-        os.chmod(target, 0o644)
-    for name in prune([p.name for p in CHANNEL.glob('*.deb')]):
-        (CHANNEL / name).unlink()
-    index()
+    with (BASE / '.channel.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        stage = Path(tempfile.mkdtemp(prefix='.channel-generation-', dir=BASE))
+        try:
+            stage.chmod(0o755)
+            for archive in CHANNEL.glob('*.deb'):
+                if PACKAGE.fullmatch(archive.name) and archive.is_file() and not archive.is_symlink():
+                    os.link(archive, stage / archive.name)
+            for deb in debs:
+                source = Path(deb)
+                identity = PACKAGE.fullmatch(source.name)
+                if identity is None or source.is_symlink() or not source.is_file():
+                    raise SystemExit(f'desos-dev-channel: not a DEs-UI package: {deb}')
+                with tempfile.TemporaryDirectory(dir=stage) as copied:
+                    archive = Path(copied) / source.name
+                    shutil.copyfile(source, archive)
+                    fields = run(['dpkg-deb', '--field', str(archive), 'Package', 'Version', 'Architecture'],
+                                 capture_output=True, text=True).stdout
+                    required = dict(zip(('Package', 'Version', 'Architecture'), identity.groups()))
+                    observed = dict(line.split(': ', 1) for line in fields.splitlines() if ': ' in line)
+                    if required != observed:
+                        raise SystemExit(f'desos-dev-channel: {archive.name} does not hold what its name says')
+                    destination = stage / archive.name
+                    if destination.exists():
+                        if not filecmp.cmp(archive, destination, shallow=False):
+                            raise SystemExit(f'desos-dev-channel: {archive.name} already exists with different bytes')
+                    else:
+                        archive.chmod(0o644)
+                        os.replace(archive, destination)
+            for name in prune([p.name for p in stage.glob('*.deb')]):
+                (stage / name).unlink()
+            index(stage)
+            promote(stage)
+        finally:
+            if not CHANNEL.is_symlink() or CHANNEL.resolve() != stage:
+                shutil.rmtree(stage, ignore_errors=True)
 
 
-def index():
-    """Packages, Release and its signature, InRelease."""
-    packages = run(['apt-ftparchive', 'packages', '.'], cwd=CHANNEL, capture_output=True).stdout
-    write(CHANNEL / 'Packages', packages, 0o644)
+def index(directory):
+    """Build a complete set of matching archives and signed indexes."""
+    packages = run(['apt-ftparchive', 'packages', '.'], cwd=directory, capture_output=True).stdout
+    write(directory / 'Packages', packages, 0o644)
     release = run(['apt-ftparchive', '-o', 'APT::FTPArchive::Release::Origin=DesOS developer',
                    '-o', 'APT::FTPArchive::Release::Label=desos-dev', 'release', '.'],
-                  cwd=CHANNEL, capture_output=True).stdout
-    write(CHANNEL / 'Release', release, 0o644)
-    signed = gpg('--clearsign', '--digest-algo', 'SHA512', '--output', '-', str(CHANNEL / 'Release'), capture_output=True).stdout
-    write(CHANNEL / 'InRelease', signed, 0o644)
+                  cwd=directory, capture_output=True).stdout
+    write(directory / 'Release', release, 0o644)
+    signed = gpg('--clearsign', '--digest-algo', 'SHA512', '--output', '-', str(directory / 'Release'),
+                 capture_output=True).stdout
+    write(directory / 'InRelease', signed, 0o644)
 
 
 def asset_name(name):
@@ -167,8 +213,10 @@ def export(target):
         raise SystemExit('desos-dev-channel: run "desos-dev setup" first')
     if target.is_symlink() or not target.is_dir() or any(target.iterdir()):
         raise SystemExit(f'desos-dev-channel: {target} must be an empty folder')
-    for deb in sorted(CHANNEL.glob('*.deb')):
-        shutil.copyfile(deb, target / asset_name(deb.name))
+    with (BASE / '.channel.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        for deb in sorted(CHANNEL.glob('*.deb')):
+            shutil.copyfile(deb, target / asset_name(deb.name))
     packages = run(['apt-ftparchive', 'packages', '.'], cwd=target, capture_output=True).stdout
     (target / 'Packages').write_bytes(flat_filenames(packages))
     release = run(['apt-ftparchive', '-o', 'APT::FTPArchive::Release::Origin=DesOS developer',

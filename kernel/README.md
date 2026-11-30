@@ -51,7 +51,7 @@ build tools are ordinary packages; the person installing them runs:
 
 ```sh
 sudo apt-get install build-essential flex bison libssl-dev libelf-dev libdw-dev kmod bc rsync \
-  fakeroot dpkg-dev debhelper dwarves gnupg python3 xz-utils
+  fakeroot dpkg-dev debhelper dwarves gnupg python3 xz-utils gawk
 ```
 
 The kernel configuration is DesOS's own: `desos-baseline.config` in this

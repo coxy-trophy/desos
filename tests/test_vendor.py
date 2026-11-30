@@ -55,7 +55,7 @@ class VendorTests(unittest.TestCase):
     def test_defaults_point_at_the_chosen_applications(self):
         text = (ROOT / 'system/rootfs/etc/xdg/mimeapps.list').read_text()
         for line in ('x-scheme-handler/https=brave-browser.desktop', 'inode/directory=des-files.desktop',
-                     'video/mp4=vlc.desktop', 'text/plain=code.desktop'):
+                     'video/mp4=vlc.desktop', 'text/plain=com.microsoft.VSCode.desktop;code.desktop;'):
             self.assertIn(line + '\n', text)
 
 

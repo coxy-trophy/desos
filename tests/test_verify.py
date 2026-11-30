@@ -70,7 +70,8 @@ PACKAGES = {
     'linux-image-' + KERNEL: ('6.18.62-1desos1', 'amd64', {
         'boot/vmlinuz-' + KERNEL: ('fixture kernel image\n' * 50, 0o644),
         'boot/config-' + KERNEL: ('CONFIG_FIXTURE=y\n', 0o644),
-        'usr/lib/modules/%s/kernel/fixture.ko' % KERNEL: ('module\n', 0o644)}, []),
+        'usr/lib/modules/%s/kernel/fixture.ko' % KERNEL: ('module\n', 0o644),
+        'usr/lib/modules/%s/modules.dep' % KERNEL: ('packaged index\n', 0o644)}, []),
     'des-ui': ('0.1.1', 'amd64', {'usr/bin/des-ui': ('#!/bin/sh\necho desktop\n', 0o755),
                                   'usr/share/des-ui/.hidden': ('dot file\n', 0o644),
                                   'usr/share/doc/des-ui/changelog': ('docs\n', 0o644),
@@ -321,7 +322,7 @@ class PristineSystemTests(VerifyCase):
         self.assertEqual(self.by_id['kernel.image']['details']['method'], 'signed-sha256')
         self.assertEqual(self.by_id['kernel.config']['details']['method'], 'signed-sha256')
         files = self.by_id['packages.files']['details']
-        self.assertEqual(files['files'], 10)  # nine regular files and one symlink
+        self.assertEqual(files['files'], 11)  # ten regular files and one symlink
         self.assertEqual(list(self.scratch.iterdir()), [], 'temporary keyring must be removed')
 
     def test_quick_check_skips_the_expensive_checks_and_says_so(self):
@@ -468,6 +469,22 @@ class SignatureTests(VerifyCase):
 
 
 class PackageTests(VerifyCase):
+    def test_generated_index_changes_are_reported_separately_from_module_damage(self):
+        base = f'usr/lib/modules/{KERNEL}'
+        changed = self.put(f'{base}/modules.dep', 'regenerated index\n')
+        self.run_check(full=True)
+        self.assertEqual(self.status('packages.files'), 'pass')
+        report = self.by_id['packages.files']['details']
+        self.assertEqual(report['regenerated_module_indexes'], 1)
+        self.assertEqual(report['packages'][f'linux-image-{KERNEL}']['generated_changed'],
+                         [f'/{base}/modules.dep'])
+        self.put(f'{base}/kernel/fixture.ko', 'changed module\n')
+        self.run_check(full=True)
+        self.assertIn('fixture.ko', self.reason('packages.files'))
+        changed.unlink()
+        self.run_check(full=True)
+        self.assertIn('missing /' + base + '/modules.dep', self.reason('packages.files'))
+
     def test_modified_installed_file_fails_only_the_full_check(self):
         self.put('usr/bin/des-ui', '#!/bin/sh\necho backdoor\n', 0o755)
         result = self.run_check(full=True)

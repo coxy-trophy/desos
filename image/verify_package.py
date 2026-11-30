@@ -24,7 +24,7 @@ except ImportError:
     import debpackage
 
 PACKAGE = 'desos-verify'
-VERSION = '2.4'
+VERSION = '2.5'
 EPOCH = 1794441600
 TREE = Path(__file__).resolve().parent.parent / 'verify/rootfs'
 

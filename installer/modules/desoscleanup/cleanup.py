@@ -30,6 +30,8 @@ REMOVE_PATHS = (
     "usr/share/polkit-1/actions/org.desos.installer.policy",
     "usr/bin/desos-installer", "usr/libexec/desos-installer-helper",
     "usr/share/applications/desos-installer.desktop",
+    "usr/share/applications/desos-installer-manual.desktop",
+    "usr/share/desos/calamares-manual",
     "etc/xdg/autostart/desos-installer.desktop",
     "etc/casper.conf", "etc/casper-bottom", "etc/casper",
     "usr/share/initramfs-tools/scripts/casper-bottom/99-desos-live",

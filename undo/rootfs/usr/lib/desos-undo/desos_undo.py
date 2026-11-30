@@ -156,6 +156,69 @@ def findmnt(host, mountpoint):
     return entries[-1] if entries else None
 
 
+def outside_root(path, root, snapshots):
+    candidate = Path(path)
+    return (candidate.is_absolute() and '..' not in candidate.parts
+            and all(not candidate.is_relative_to(base) and not base.is_relative_to(candidate)
+                    for base in (Path(root), Path(snapshots))))
+
+
+def home_entry(tree, uuid, root, snapshots):
+    """Identify the standard persistent /home mount inside a mounted or offline root."""
+    fstab = tree / 'etc/fstab'
+    if fstab.parent.is_symlink() or fstab.is_symlink():
+        return None
+    try:
+        entries = [line.split('#', 1)[0].split() for line in fstab.read_text().splitlines()]
+    except (OSError, UnicodeError):
+        return None
+    homes = [fields for fields in entries if len(fields) >= 4 and fields[1] == '/home']
+    if len(homes) != 1:
+        return None
+    source, _, filesystem, options, *_ = homes[0]
+    if not re.fullmatch(r'UUID=[0-9A-Fa-f-]+', source):
+        return None
+    flags = options.split(',')
+    if 'noauto' in flags or 'bind' in flags or 'rbind' in flags:
+        return None
+    volumes = [flag.removeprefix('subvol=') for flag in flags if flag.startswith('subvol=')]
+    ids = [flag.removeprefix('subvolid=') for flag in flags if flag.startswith('subvolid=')]
+    if source[5:].lower() == uuid.lower():
+        if filesystem != 'btrfs' or len(volumes) != 1 or not outside_root(
+                '/' + volumes[0].lstrip('/'), root, snapshots):
+            return None
+    return source.lower(), filesystem, tuple('/' + v.lstrip('/') for v in volumes), tuple(ids)
+
+
+def separate_home(host, uuid, root, snapshots):
+    home = findmnt(host, '/home')
+    configured = home_entry(host.path('/'), uuid, root, snapshots)
+    if not home or not home.get('uuid') or not configured:
+        return False
+    device, filesystem, volumes, _ = configured
+    mounted_root = home.get('fsroot') or ''
+    if device != 'uuid=' + home['uuid'].lower() or filesystem != home.get('fstype'):
+        return False
+    if volumes and volumes != (mounted_root,):
+        return False
+    return (home['uuid'].lower() != uuid.lower()
+            or (filesystem == 'btrfs' and outside_root(mounted_root, root, snapshots)))
+
+
+def snapshot_home(tree, cfg, uuid):
+    """A bootable rollback root needs a mount point, never its own home files."""
+    home = tree / 'home'
+    if home.is_symlink():
+        return None
+    try:
+        if home.exists() and (not home.is_dir() or next(home.iterdir(), None) is not None):
+            return None
+    except OSError:
+        return None
+    return home_entry(tree, uuid, '/' + cfg.get('layout', 'root_subvolume'),
+                      '/' + cfg.get('layout', 'snapshots_subvolume'))
+
+
 class Probe:
     """What this machine can do. `supported` is False in a live session, on a
     non-btrfs root, or on a btrfs layout that is not the DesOS one."""
@@ -200,6 +263,8 @@ def probe(host, cfg):
     snaps = findmnt(host, SNAPSHOTS)
     if not snaps or snaps.get('fstype') != 'btrfs' or snaps.get('uuid') != result.uuid or snaps.get('fsroot') != snap_sub:
         return result.fail('layout-unsupported', '%s is not the %s subvolume of the root filesystem.' % (SNAPSHOTS, snap_sub))
+    if not result.uuid or not separate_home(host, result.uuid, root_sub, snap_sub):
+        return result.fail('layout-unsupported', 'DesOS Undo needs /home mounted outside the system and snapshot subvolumes.')
     result.supported = True
     return result
 
@@ -601,6 +666,11 @@ def preferred_kernel(host, info):
 
 
 def create_snapshot(host, cfg, kind, reason, source=None, *, menu_uuid=None, **extra):
+    uuid = menu_uuid or (findmnt(host, '/') or {}).get('uuid')
+    tree = Path(source) if source is not None else host.path('/')
+    if not uuid or not home_entry(tree, uuid, '/' + cfg.get('layout', 'root_subvolume'),
+                                 '/' + cfg.get('layout', 'snapshots_subvolume')):
+        raise UndoError('A persistent, separate /home is required to create a snapshot.', 'layout-unsupported')
     identifier = next_id(host)
     directory = snapshot_dir(host, identifier)
     directory.mkdir(parents=True)
@@ -611,6 +681,10 @@ def create_snapshot(host, cfg, kind, reason, source=None, *, menu_uuid=None, **e
         with contextlib.suppress(OSError):
             directory.rmdir()
         raise
+    if not snapshot_home(directory / 'snapshot', cfg, uuid):
+        host.run(['btrfs', 'subvolume', 'delete', directory / 'snapshot'])
+        directory.rmdir()
+        raise UndoError('The system snapshot includes personal files or an unsafe /home layout.', 'layout-unsupported')
     info = {'schema': SCHEMA, 'id': identifier, 'kind': kind, 'reason': reason, 'created': stamp(host),
             'kernel': host.release, 'boot': {'kernels': boot_kernels(directory / 'snapshot')},
             'pre_id': None, 'post_id': None, 'command': None, 'exit_code': None,
@@ -659,6 +733,8 @@ def grub_fragment(host, cfg):
         reason = 'the btrfs layout is not %s plus %s' % (root_sub, snap_sub)
     elif not re.fullmatch(r'[0-9A-Fa-f-]+', root.get('uuid') or ''):
         reason = 'the root filesystem UUID is unknown'
+    elif not separate_home(host, root['uuid'], root_sub, snap_sub):
+        reason = '/home is not mounted outside the system and snapshot subvolumes'
     if reason:
         return '# desos-undo: self-healing boot and the snapshot menu are inactive: %s\n' % reason
     threshold = cfg_int(cfg, 'boot', 'failure_threshold', 1)
@@ -873,7 +949,14 @@ def grub_snapshots(host, cfg, uuid, good=None):
     keep = [token for token in host.cmdline()
             if SAFE_TOKEN.fullmatch(token) and token not in ('ro', 'rw')
             and not token.startswith(('BOOT_IMAGE=', 'root=', 'rootflags=', 'initrd=', 'desos.undo.'))]
-    bootable = [(info, kernel) for info in list_snapshots(host) if (kernel := preferred_kernel(host, info))]
+    current_home = home_entry(host.path('/'), uuid, '/' + cfg.get('layout', 'root_subvolume'), snap_sub)
+    bootable = []
+    for info in list_snapshots(host):
+        kernel = preferred_kernel(host, info)
+        if kernel:
+            home = snapshot_home(snapshot_tree(host, info['id']), cfg, uuid)
+            if home and (current_home is None or home == current_home):
+                bootable.append((info, kernel))
     if good is None:
         good = read_json(host.path(STATE + '/good.json'), {}).get('id')
     eligible_good = next((info['id'] for info, kernel in bootable if info['id'] == good and info.get('kind') == 'boot-good'), '')
@@ -1155,6 +1238,10 @@ def rollback(host, cfg, found, target, reason, automatic=False, *, mounted_top=N
     info = get_snapshot(host, target)
     if not preferred_kernel(host, info):
         raise UndoError('Snapshot %d has no complete DesOS kernel and initrd in /boot.' % target, 'no-desos-kernel')
+    chosen_home = snapshot_home(snapshot_tree(host, target), cfg, found.uuid)
+    if chosen_home is None:
+        raise UndoError('This snapshot does not keep /home outside the system root. No files were changed.',
+                        'layout-unsupported')
     root_name = cfg.get('layout', 'root_subvolume')
     snaps_name = cfg.get('layout', 'snapshots_subvolume')
     journal = host.path(STATE + '/switch.json')
@@ -1175,11 +1262,16 @@ def rollback(host, cfg, found, target, reason, automatic=False, *, mounted_top=N
             if displaced.is_dir():
                 if previous.get('rolled_back_to') != target or displaced.is_symlink():
                     raise UndoError('An unidentified displaced root was found. It was kept.', 'switch-unverified')
+                if snapshot_home(displaced, cfg, found.uuid) != chosen_home:
+                    raise UndoError('The displaced root uses a different or unsafe /home layout.', 'layout-unsupported')
                 subvolume_id(host, displaced)
                 os.rename(displaced, current)
                 host.run(['btrfs', 'filesystem', 'sync', top])
         if current.is_symlink() or (os.path.lexists(current) and not current.is_dir()):
             raise UndoError('Unexpected entry at the system root.', 'switch-unverified')
+        if current.is_dir() and snapshot_home(current, cfg, found.uuid) != chosen_home:
+            raise UndoError('The snapshot and current system must mount the same separate /home. No files were changed.',
+                            'layout-unsupported')
         previous_id = subvolume_id(host, current) if current.is_dir() else None
         last = read_json(host.path(STATE + '/rollback.json'), {})
         if previous_id is not None and last.get('target') == target and last.get('root_id') == previous_id:
@@ -1282,7 +1374,7 @@ def session_state(host, cfg):
     state = host.run(['systemctl', 'is-system-running'], check=False).stdout.strip()
     if default == 'multi-user.target':
         return state in ('running', 'degraded'), 'system'
-    if default != 'graphical.target' or state != 'running':
+    if default != 'graphical.target' or state not in ('running', 'degraded'):
         return False, None
     enabled = host.run(['systemctl', 'is-enabled', 'greetd.service'], check=False).stdout.strip()
     if enabled not in ('enabled', 'enabled-runtime', 'static', 'alias', 'indirect'):
@@ -1317,6 +1409,8 @@ def mark_good(host, cfg, found):
     snapshots = list_snapshots(host)
     good = read_json(host.path(STATE + '/good.json'), {}).get('id')
     eligible = [info['id'] for info in snapshots if info.get('kind') == 'boot-good' and preferred_kernel(host, info)]
+    eligible = [identifier for identifier in eligible
+                if snapshot_home(snapshot_tree(host, identifier), cfg, found.uuid)]
     if good not in eligible:
         good = eligible[-1] if eligible else None
     newest = snapshots[-1]['id'] if snapshots else None
@@ -1327,6 +1421,8 @@ def mark_good(host, cfg, found):
             info = create_snapshot(host, cfg, 'boot-good', 'the system started and reached the sign-in screen')
             if not preferred_kernel(host, info):
                 raise UndoError('The snapshot contains no bootable DesOS kernel and initrd.', 'no-desos-kernel')
+            if not snapshot_home(snapshot_tree(host, info['id']), cfg, found.uuid):
+                raise UndoError('The snapshot cannot boot with a separate /home.', 'layout-unsupported')
             good, data['new_snapshot'] = info['id'], True
         except (UndoError, OSError) as error:
             data['warnings'].append('No new known-good snapshot: %s' % error)

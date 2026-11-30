@@ -42,6 +42,8 @@ QUICK_ONLY = ('packages.key-files',)
 # What the every-boot check re-hashes from the signed per-file lists: programs,
 # units and DesOS helpers. The kernel image and config are separate checks.
 KEY_FILE_PATTERNS = ('usr/bin/*', 'usr/sbin/*', 'usr/lib/systemd/system/*', 'usr/lib/desos/*')
+DEPMOD_INDEXES = frozenset(('modules.alias', 'modules.alias.bin', 'modules.dep',
+                            'modules.dep.bin', 'modules.symbols', 'modules.symbols.bin'))
 QUICK_FILE_BUDGET = 256 * 1024 * 1024
 QUICK_DEB_LIMIT = 8 * 1024 * 1024
 LIST_LIMIT = 20
@@ -197,6 +199,14 @@ def read_text(path, limit=4 * 1024 * 1024):
 def shorten(items):
     items = [clean(i, 200) for i in items]
     return items[:LIST_LIMIT] + (['... %d more' % (len(items) - LIST_LIMIT)] if len(items) > LIST_LIMIT else [])
+
+
+def depmod_index(package, relative):
+    release = package.removeprefix('linux-image-')
+    if not package.startswith('linux-image-') or not re.fullmatch(r'[0-9][0-9A-Za-z.+_-]*-desos', release):
+        return False
+    directory, _, name = relative.rpartition('/')
+    return directory in (f'lib/modules/{release}', f'usr/lib/modules/{release}') and name in DEPMOD_INDEXES
 
 
 def payload_name(name):
@@ -767,7 +777,8 @@ class Verifier:
             report['files'] += 1
             report['bytes'] += info.st_size
             if digest != expected:
-                report['modified'].append(absolute)
+                category = 'generated_changed' if depmod_index(name, relative) else 'modified'
+                report.setdefault(category, []).append(absolute)
 
     def check_key_files(self):
         """Quick check: programs and units of the DesOS packages against the signed per-file lists."""
@@ -948,9 +959,13 @@ class Verifier:
                 report['unreadable'].append('%s (%s)' % (absolute, error.strerror))
                 continue
             report['files'] += 1
-            if not same:
+            regenerated = (not same and kind == 'file' and stat.S_ISREG(info.st_mode)
+                           and depmod_index(name, relative))
+            if regenerated:
+                report['generated_changed'].append(absolute)
+            elif not same:
                 report['conffiles_changed' if absolute in conffiles else 'modified'].append(absolute)
-            elif kind == 'file' and stat.S_IMODE(info.st_mode) != mode:
+            if (same or regenerated) and kind == 'file' and stat.S_IMODE(info.st_mode) != mode:
                 report['mode_changed'].append('%s (%04o, package has %04o)' % (absolute, stat.S_IMODE(info.st_mode), mode))
 
     def check_files(self):
@@ -961,7 +976,7 @@ class Verifier:
         for entry in self.manifest['packages']:
             name = entry['package']
             report = {'files': 0, 'bytes': 0, 'modified': [], 'missing': [], 'mode_changed': [],
-                      'conffiles_changed': [], 'unreadable': [], 'excluded': 0}
+                      'conffiles_changed': [], 'generated_changed': [], 'unreadable': [], 'excluded': 0}
             started = time.monotonic()
             deb, reason = self.verified_deb(entry)
             if deb is None:
@@ -1007,8 +1022,9 @@ class Verifier:
             per_package[name] = {k: (shorten(v) if isinstance(v, list) else v) for k, v in report.items()}
             per_package[name]['seconds'] = round(time.monotonic() - started, 2)
         files = sum(p.get('files', 0) for p in per_package.values())
+        regenerated = sum(len(p.get('generated_changed', [])) for p in per_package.values())
         details = {'method': 'SHA-256 of each installed file against the payload of the signature-checked .deb',
-                   'packages': per_package, 'files': files}
+                   'packages': per_package, 'files': files, 'regenerated_module_indexes': regenerated}
         if failed:
             return self.add('packages.files', FAIL, '%d installed file problem(s): %s'
                             % (len(failed), '; '.join(failed[:3])), problems=shorten(failed), **details)
@@ -1016,9 +1032,13 @@ class Verifier:
             return self.add('packages.files', UNKNOWN, '%d file(s) could not be checked: %s'
                             % (len(unknown), '; '.join(unknown[:3])), problems=shorten(unknown), **details)
         changed = sum(len(p.get('conffiles_changed', [])) for p in per_package.values())
-        self.add('packages.files', PASS, '%d installed files of %d packages match the signed packages%s' % (
-            files, len(per_package), ' (%d locally changed configuration file(s) not counted)' % changed if changed else ''),
-            **details)
+        notes = []
+        if changed:
+            notes.append('%d locally changed configuration file(s)' % changed)
+        if regenerated:
+            notes.append('%d regenerated module index(es)' % regenerated)
+        self.add('packages.files', PASS, '%d installed files of %d packages checked%s' % (
+            files, len(per_package), ' (' + '; '.join(notes) + ')' if notes else ''), **details)
 
     # --- kernel -------------------------------------------------------------
 

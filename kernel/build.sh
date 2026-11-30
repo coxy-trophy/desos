@@ -26,7 +26,7 @@ if [[ $work != /* || $baseline != /* || ! -f $baseline || $work == / ]]; then
     echo 'An absolute work directory and an existing baseline config are required' >&2
     exit 2
 fi
-for tool in python3 gpg make gcc ld flex bison dpkg-deb dpkg-buildpackage fakeroot rsync bc pahole; do
+for tool in python3 gpg make gcc ld flex bison dpkg-deb dpkg-buildpackage fakeroot rsync bc pahole gawk; do
     command -v "$tool" >/dev/null || { echo "Missing build dependency: $tool (see kernel/README.md)" >&2; exit 2; }
 done
 mkdir -p "$work"

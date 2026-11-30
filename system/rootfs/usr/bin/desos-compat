@@ -21,6 +21,7 @@ then runs the command as you; --as-root runs it as root instead.
 """
 import argparse
 import datetime
+import hashlib
 import os
 import pwd
 import re
@@ -78,18 +79,18 @@ def script_text(path, limit=2 * 1024 * 1024):
 
 
 def snapshot(root=Path('/')):
-    """Size and change time of every package source and key file."""
+    """Hash the content of every readable package source and key file."""
     state = {}
     for name in WATCHED:
         path = root / name
         paths = sorted(path.rglob('*')) if path.is_dir() else [path]
         for item in paths:
-            try:
-                info = item.stat()
-            except OSError:
-                continue
             if item.is_file():
-                state[str(item.relative_to(root))] = (info.st_size, info.st_mtime_ns)
+                try:
+                    with item.open('rb') as handle:
+                        state[str(item.relative_to(root))] = hashlib.file_digest(handle, 'sha256').hexdigest()
+                except OSError:
+                    continue
     return state
 
 
