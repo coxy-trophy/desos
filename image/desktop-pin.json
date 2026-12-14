@@ -1,30 +1,30 @@
 {
   "source_repository": "https://github.com/coxy-trophy/des-ui",
-  "source_revision": "7d2017b5c35273a1e73d82e89c2fd4e477b0fe5d",
-  "version": "0.2.0",
-  "built_on": "Ubuntu 26.04.1 amd64",
-  "built_with": "Rust 1.93.1",
-  "previous_validation": "1,075 workspace tests and 29 packaging/session tests on the source revision; built in the DesOS build worker",
+  "source_revision": "1b43189d8365f99a3c48c4ec869fe02359241a1f",
+  "version": "0.2.0+dev202611271335.g1b43189",
+  "built_on": "DesOS 0.1 Preview amd64",
+  "built_with": "Rust 1.100.0",
+  "previous_validation": "Merged workspace verification passed 1228 Rust and 255 Python tests; 9 Rust tests ignored.",
   "packages": [
     {
-      "file": "des-ui-greeter_0.2.0_amd64.deb",
-      "sha256": "99915bde7590d56b4a462501876fcad609718fb2ecfdccf814c9f35e18786da1",
-      "size": 4516
+      "file": "des-ui-greeter_0.2.0+dev202611271335.g1b43189_amd64.deb",
+      "sha256": "495ed4c705a49e2245b1facd8d9dc6dc73daa7cf8fac75b5a0cb0c47c3bfdfce",
+      "size": 4886
     },
     {
-      "file": "des-ui-music_0.2.0_amd64.deb",
-      "sha256": "1dc5fcb42ca5c22d03b553aee1ba53e875d5d1519d7b37232466bdb5a46bc26f",
-      "size": 3359994
+      "file": "des-ui-music_0.2.0+dev202611271335.g1b43189_amd64.deb",
+      "sha256": "38b9d32502bf86ae95e8800b3b2748997bea607a4f490ac756f10493eb6ab838",
+      "size": 3318672
     },
     {
-      "file": "des-ui-plymouth_0.2.0_amd64.deb",
-      "sha256": "0f68c94abab1036df36fc947189a7fab65bc50d1cbf8c6da9226f456284b416b",
-      "size": 35118
+      "file": "des-ui-plymouth_0.2.0+dev202611271335.g1b43189_amd64.deb",
+      "sha256": "15448bd2c3f904cda7cf3417c2d82fcf7d16a45cf93136797a35d7e884afba42",
+      "size": 29650
     },
     {
-      "file": "des-ui_0.2.0_amd64.deb",
-      "sha256": "6b17f56f54c33c4462b4ac31e542885e70279fb109c9ab5d816c1a3ac42d99e9",
-      "size": 21627318
+      "file": "des-ui_0.2.0+dev202611271335.g1b43189_amd64.deb",
+      "sha256": "7b9e1e46f2b1d4c11a38cff42714c318ba6c9c5da245d8f6d8b395d96d4e02ee",
+      "size": 22138752
     }
   ]
 }
