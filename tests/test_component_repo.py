@@ -20,6 +20,27 @@ if PATH.exists():
 FINGERPRINT = 'A' * 40
 
 class ComponentRepoTests(unittest.TestCase):
+    def test_expired_or_revoked_never_passes_with_valid_digest(self):
+        valid = '[GNUPG:] VALIDSIG ' + FINGERPRINT + '\n'
+        repo.require_valid_signature('[GNUPG:] GOODSIG TEST ok\n' + valid, FINGERPRINT)
+        for status in ('EXPKEYSIG', 'REVKEYSIG', 'EXPSIG', 'ERRSIG', 'NO_PUBKEY', 'BADSIG'):
+            with self.subTest(status=status), self.assertRaisesRegex(repo.RepoError, status):
+                repo.require_valid_signature('[GNUPG:] ' + status + ' TEST\n' + valid, FINGERPRINT)
+
+    def test_short_lived_key_is_refused_before_signing(self):
+        fields = 'sec:u:255:22:TEST:0:0'.split(':')
+        repo.check_key_lifetime(fields, 100)
+        fields[6] = str(100 + 7 * 86400)
+        with self.assertRaisesRegex(repo.RepoError, '30 days'):
+            repo.check_key_lifetime(fields, 100)
+        fields[6] = str(100 + 31 * 86400)
+        repo.check_key_lifetime(fields, 100)
+
+    def test_only_network_indexes_expire(self):
+        args = ([], self.root, 0)
+        self.assertNotIn('Valid-Until:', repo.make_release(*args))
+        self.assertIn('Valid-Until: Thu, 15 Jan 1970 00:00:00 GMT', repo.make_release(*args, network=True))
+
     def setUp(self):
         self.assertIsNotNone(repo, 'component repository builder must exist')
         self.tmp = tempfile.TemporaryDirectory()
@@ -50,7 +71,7 @@ class ComponentRepoTests(unittest.TestCase):
         if '--export' in command:
             return '-----BEGIN PGP PUBLIC KEY BLOCK-----\nTEST ONLY\n-----END PGP PUBLIC KEY BLOCK-----\n'
         if '--verify' in command:
-            return '[GNUPG:] VALIDSIG '+FINGERPRINT+' 2026-11-10 0 0 4 0 1 10 00 '+FINGERPRINT+'\n'
+            return '[GNUPG:] GOODSIG TEST example\n[GNUPG:] VALIDSIG '+FINGERPRINT+' 2026-11-10 0 0 4 0 1 10 00 '+FINGERPRINT+'\n'
         if '--output' in command:
             self.assertIn(FINGERPRINT+'!',command)
             dest=Path(command[command.index('--output')+1]); dest.write_text('test-only fake signature\n')

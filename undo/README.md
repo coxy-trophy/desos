@@ -1,7 +1,7 @@
 # DesOS undo
 
-Every system change on an installed DesOS can be taken back, and a system that
-stops starting goes back to its last working state by itself.
+On a supported Btrfs layout, snapshots let you return the system subvolume
+to an earlier state. Keep separate backups for personal files and other mounts.
 
 - The installer puts the system on btrfs, in subvolumes.
 - `desos-undo` takes read-only snapshots of the system subvolume: before and
@@ -14,10 +14,10 @@ stops starting goes back to its last working state by itself.
   restarts, and tells the user what happened.
 - Undo requires a separate mounted `/home`. It refuses snapshots containing home files and rollbacks that change which filesystem or subvolume supplies `/home`.
 
-**Status: nothing here has been booted.** The logic is covered by host-safe
-unit tests (fake btrfs, real GRUB syntax checker, a GRUB-script interpreter for
-the counter logic). No image has been built with this component and no btrfs
-filesystem, GRUB or systemd has run it. See [Unverified](#unverified).
+The [November recovery tests](../docs/validation/2026-11-27-recovery.md)
+verified offline Btrfs restore, retention of separate home data, kernel repair
+and disk boot on disposable VM overlays. See [Unverified](#unverified) for
+live hooks, installer behavior and repeated failed starts still to validate.
 
 ## Installing the managed package on an existing image
 
@@ -358,8 +358,8 @@ Tests: `python3 -m unittest discover -s tests -p 'test_undo*.py'`.
 
 ## Unverified
 
-Nothing below can be checked until an image is built and installed on btrfs.
-Most likely to be wrong first:
+Retest the following on a fresh install of the current image. The offline VM
+restore tests cover only part of the installed undo flow.
 
 1. **GRUB `save_env -f` to the EFI system partition** from Ubuntu's GRUB 2.14,
    and `load_env -f FILE var...`. The syntax passes `grub-script-check`; the

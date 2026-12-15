@@ -7,7 +7,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'branding'))
 import bird  # noqa: E402
 
-DES_UI = ROOT.parent / 'des-ui' / 'branding' / 'bird.svg'
+DES_UI = (ROOT.parent / ('desui' if (ROOT.parent / 'desui').is_dir() else 'des-ui')) / 'branding/bird.svg'
 
 
 class BirdTests(unittest.TestCase):

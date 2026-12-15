@@ -1,11 +1,11 @@
 # Vendor repositories
 
-Two applications come from their makers' own signed apt repositories rather
-than from Ubuntu, because Ubuntu ships them only as snaps (Brave) or not at
-all (Visual Studio Code), and DesOS has no snap support. `build-rootfs.sh`
-installs these keyrings and sources before the first `apt-get update`, so the
-packages install like any other, and the installed system keeps the sources:
-both applications update with `sudo apt upgrade`.
+The default image installs Brave from its signed archive and GNOME Text Editor
+from Ubuntu. For a private image on a fresh worker, set `DESOS_INCLUDE_VSCODE=1`
+when running `image/build-rootfs.sh`. That adds the Microsoft archive and package
+and marks the root with `/etc/desos-personal-build`. Never distribute that image.
+The public recipe rejects a reused private root. Review other bundled software
+separately before distribution.
 
 | Source | Keyring | Key fingerprints |
 | --- | --- | --- |
@@ -18,7 +18,4 @@ The keyrings were fetched over HTTPS from
 `tests/test_vendor.py` checks the fingerprints, so a changed keyring is a
 deliberate, reviewed change.
 
-Licensing: Brave is open source (MPL 2.0). Visual Studio Code's binary is under
-Microsoft's product licence, which does not allow redistributing it, so an
-image that contains it is for the owner's own machines. Before publishing a
-DesOS image, install VS Code on first boot instead, or switch to VSCodium.
+See the [Microsoft product licence](https://code.visualstudio.com/license).

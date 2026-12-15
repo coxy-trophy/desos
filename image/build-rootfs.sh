@@ -28,11 +28,21 @@ Suites: resolute-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
-# Brave and Visual Studio Code come from their makers' signed repositories
-# (image/vendor/README.md). The installed system keeps these sources.
+# Leave the Microsoft binary and its archive out of standard images.
+case "${DESOS_INCLUDE_VSCODE:-0}" in
+    0|1) ;;
+    *) echo 'DESOS_INCLUDE_VSCODE must be 0 or 1' >&2; exit 2 ;;
+esac
 install -d -m 755 "$root/usr/share/keyrings"
-install -m 644 "$here"/vendor/keyrings/*.gpg "$root/usr/share/keyrings/"
-install -m 644 "$here"/vendor/*.sources "$root/etc/apt/sources.list.d/"
+install -m 644 "$here/vendor/keyrings/brave-browser-archive-keyring.gpg" "$root/usr/share/keyrings/"
+install -m 644 "$here/vendor/brave-browser.sources" "$root/etc/apt/sources.list.d/"
+if [[ ${DESOS_INCLUDE_VSCODE:-0} == 1 ]]; then
+    echo 'Personal build with VS Code. Do not publish this image.'
+    install -m 644 "$here/vendor/keyrings/microsoft.gpg" "$root/usr/share/keyrings/"
+    install -m 644 "$here/vendor/vscode.sources" "$root/etc/apt/sources.list.d/"
+elif [[ -e $root/etc/apt/sources.list.d/vscode.sources ]] || chroot "$root" dpkg-query -W code >/dev/null 2>&1; then
+    echo 'Personal build residue. Start with a fresh bootstrap.' >&2; exit 2
+fi
 if [[ -L $root/etc/resolv.conf ]]; then unlink "$root/etc/resolv.conf"; fi
 cp -L /etc/resolv.conf "$root/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
@@ -44,9 +54,14 @@ mountpoint -q "$root/dev" || mount --rbind /dev "$root/dev"
 mount --make-rslave "$root/dev"
 export DEBIAN_FRONTEND=noninteractive
 # The code package would otherwise write its own copy of vscode.sources.
-echo 'code code/add-microsoft-repo boolean false' | chroot "$root" debconf-set-selections
+if [[ ${DESOS_INCLUDE_VSCODE:-0} == 1 ]]; then
+    echo 'code code/add-microsoft-repo boolean false' | chroot "$root" debconf-set-selections
+fi
 chroot "$root" apt-get -o DPkg::Lock::Timeout=300 update
 mapfile -t packages < <(grep -Ev '^\s*(#|$)' "$here/packages.list")
+if [[ ${DESOS_INCLUDE_VSCODE:-0} == 1 ]]; then
+    packages+=(code)
+fi
 # Reviewed component trees (system/, undo/, ...) add their own packages/units.
 # Plain assignments, so a refused component.json stops the build here.
 component_packages=$(python3 "$here/components.py" packages --recipes "$recipes")
@@ -76,6 +91,11 @@ bash "$recipes/installer/install-into-rootfs.sh" "$root"
 # Component files go in only after every package is installed, so they are
 # never replaced by a package's own default configuration.
 python3 "$here/components.py" install --recipes "$recipes" --root "$root"
+if [[ ${DESOS_INCLUDE_VSCODE:-0} == 1 ]]; then
+    touch "$root/etc/desos-personal-build"
+elif chroot "$root" dpkg-query -W code >/dev/null 2>&1; then
+    echo 'Unexpected Microsoft binary in standard build' >&2; exit 2
+fi
 chroot "$root" install -d -o _greetd -g _greetd -m 755 /var/lib/des-ui/greeter
 chroot "$root" locale-gen en_US.UTF-8
 printf 'LANG=en_US.UTF-8\n' > "$root/etc/default/locale"

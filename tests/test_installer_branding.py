@@ -20,7 +20,7 @@ INSTALLER = REPO / "installer"
 BRANDING = INSTALLER / "branding/desos"
 # Real Calamares 3.3.14 binaries, when the build tree has them (not in CI).
 CALAMARES_FILES = REPO / "work/package-examples/calamares"
-DES_UI_README = REPO.parent / "des-ui/README.md"
+DES_UI_README = (REPO.parent / ('desui' if (REPO.parent / 'desui').is_dir() else 'des-ui')) / 'README.md'
 
 GROUND, PANEL, TRACK = "#06080b", "#0a0e12", "#141b22"
 # DEs-UI's own palette (des-ui/shell/src/ui.rs) plus the installer's additions.

@@ -92,9 +92,15 @@ class PublishChannelTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
 
+    def test_release_timestamp_must_be_fresh_at_publication(self):
+        for epoch in [0, 253402300799]:
+            with self.assertRaisesRegex(component_repo.RepoError, 'network Release timestamp'):
+                self.publish(self.first, epoch=epoch)
+            self.assertFalse((self.work / 'channel').exists())
+
     def publish(self, repository, name='channel', previous=None, key=0, **options):
         return publish_channel.publish(repository, self.work / name, self.homes[key], self.fingerprints[key],
-                                       previous=previous, epoch=1794355200, **options)
+                                       previous=previous, **options)
 
     def damaged(self, source=None):
         copy = self.work / 'damaged'
@@ -117,6 +123,7 @@ class PublishChannelTests(unittest.TestCase):
         self.assertEqual((result['status'], result['uploaded'], result['package_count']), ('published-locally', False, 3))
         self.assertEqual(snapshot(self.first), before, 'the input repository is not modified')
         release = (tree / 'dists/desos/Release').read_text()
+        self.assertIn('Valid-Until: ', release)
         # What system/'s update source and unattended-upgrades pattern expect.
         from image import configure
         self.assertIn('Suites: desos\nComponents: main\n', configure.UPDATE_SOURCE)

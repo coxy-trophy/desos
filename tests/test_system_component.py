@@ -22,7 +22,7 @@ from image import components, configure
 REPO = Path(__file__).resolve().parents[1]
 SYSTEM = REPO / 'system'
 TREE = SYSTEM / 'rootfs'
-CONNECT = REPO.parent / 'des-ui/connect/src'
+CONNECT = (REPO.parent / ('desui' if (REPO.parent / 'desui').is_dir() else 'des-ui')) / 'connect/src'
 LAN = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', 'fe80::/10']
 
 

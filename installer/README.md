@@ -1,8 +1,9 @@
 # DesOS Calamares integration
 
 This tree targets Ubuntu 26.04's **Calamares 3.3.14-0ubuntu25.26.04.1** and
-**Casper 26.04.2**, using the shipped real Calamares modules. No partitioning,
-formatting, bootloader-installation or password-setting implementation is replaced.
+**Casper 26.04.2**, using the shipped real Calamares modules. The default erase flow uses the DesOS disk planner and job, with an explicit
+confirmation for the final layout. Manual partitioning uses Calamares.
+The DesOS bootloader adapter integrates Ubuntu's bootloader job.
 
 The configuration was checked against [Calamares v3.3.14 source and example
 configuration](https://github.com/calamares/calamares/tree/v3.3.14), commit

@@ -67,7 +67,11 @@ before reproducing the build. Build scripts require a dedicated Ubuntu VM with
 Private signing keys, guest access material, temporary VM disks and output
 artifacts are excluded from version control.
 
-Run host-safe contract checks with:
+Run the host contract checks with Python 3, Pillow, PyYAML and jsonschema.
+Place the desktop checkout alongside this tree as `desui` or `des-ui`.
+For development builds, `desos-dev` discovers `~/Locker/desui-projects/desui`
+when no legacy checkout exists. Set `DESUI_SOURCE` or pass `--source DIR` to override it.
+
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -161,8 +165,7 @@ through the same dedicated GnuPG home, writes only inside `--output`, and
    enable` and `sudo apt update`. The shipped `.invalid` placeholder can never
    be enabled.
 
-Not done by the tool: uploading, `Valid-Until` (a replayed old tree is not
-detected by apt), removing old packages from the channel, key rotation. Old
+Network Release metadata expires after 14 days. Refresh it before then, even when packages stay unchanged. The offline image index has no network expiry. Builds reject signing keys with less than 30 days left. Clients still need a trusted key renewal before expiry. Upload, pruning and key rotation remain operator tasks. Old
 DesOS kernels are removed from a machine by apt itself (`apt autoremove`,
 and unattended-upgrades' unused-kernel removal) once the metapackage no longer
 depends on them and they are not running; see `kernel/README.md`.

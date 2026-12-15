@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 try:
     from . import component_repo as repo
@@ -59,9 +60,8 @@ def signed_text(home, fingerprint, path):
     done = subprocess.run(['gpg', '--no-options', '--homedir', str(home), '--batch', '--no-tty', '--pinentry-mode', 'error',
                            '--status-fd', '2', '--output', '-', '--decrypt', str(path)],
                           env=dict(os.environ, LC_ALL='C', TZ='UTC'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    status = [line.split() for line in done.stderr.decode('utf-8', 'replace').splitlines() if line.startswith('[GNUPG:] ')]
-    valid = [line[2] for line in status if len(line) >= 3 and line[1] == 'VALIDSIG']
-    require(done.returncode == 0 and valid == [fingerprint], '%s is not signed by exactly the selected key' % path.name)
+    require(done.returncode == 0, '%s signature could not be verified' % path.name)
+    repo.require_valid_signature(done.stderr.decode('utf-8', 'replace'), fingerprint)
     return done.stdout.decode('utf-8', 'replace')
 
 
@@ -160,6 +160,9 @@ def newer(left, right):
 
 def publish(repository, output, gpg_home, fingerprint, previous=None, epoch=None, ledger=None):
     home, fingerprint = repo.validate_home(gpg_home, fingerprint)
+    now = int(time.time())
+    require(epoch is None or (type(epoch) is int and now - repo.CHANNEL_LIFETIME < epoch <= now),
+            'network Release timestamp must be current, neither expired nor in the future')
     require(all(shutil.which(tool) for tool in ('gpg', 'dpkg-deb', 'dpkg')), 'gpg and dpkg are required')
     output = Path(output).absolute()
     require(output.name not in ('', '.', '..') and output.parent.is_dir(), 'explicit new output directory with an existing parent is required')

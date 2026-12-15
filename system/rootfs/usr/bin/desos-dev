@@ -28,7 +28,20 @@ REPOSITORY = 'https://github.com/coxy-trophy/des-ui.git'
 RELEASES = 'coxy-trophy/desos'
 TAG = 'updates'
 CHANNEL_PACKAGE_ASSET = re.compile(r'des-ui(?:-music|-greeter|-plymouth)?_[0-9][A-Za-z0-9._-]*_dev(?:[0-9]{12}|[0-9]{20})\.g[0-9a-f]{9}_(?:amd64|all)\.deb')
-SOURCE = Path.home() / 'des-ui'
+
+
+def desktop_source(home):
+    override = os.environ.get('DESUI_SOURCE')
+    if override:
+        return Path(override).expanduser().resolve()
+    grouped = home / 'Locker/desui-projects/desui'
+    legacy = home / 'des-ui'
+    if (grouped / '.git').exists() and not (legacy / '.git').exists():
+        return grouped
+    return legacy
+
+
+SOURCE = desktop_source(Path.home())
 PACKAGES = ('des-ui', 'des-ui-music', 'des-ui-greeter', 'des-ui-plymouth')
 CHANNEL = Path('/var/lib/desos-dev/channel')
 FOLLOW_KEYRING = Path('/usr/share/keyrings/desos-dev-published.gpg')

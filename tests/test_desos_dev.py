@@ -31,6 +31,16 @@ def newer(a, b):
 
 
 class DevVersionTests(unittest.TestCase):
+    def test_grouped_checkout_discovery(self):
+        with tempfile.TemporaryDirectory() as base, patch.dict('os.environ', {}, clear=True):
+            home = Path(base)
+            self.assertEqual(dev.desktop_source(home), home / 'des-ui')
+            grouped = home / 'Locker/desui-projects/desui'
+            (grouped / '.git').mkdir(parents=True)
+            self.assertEqual(dev.desktop_source(home), grouped)
+            (home / 'des-ui/.git').mkdir(parents=True)
+            self.assertEqual(dev.desktop_source(home), home / 'des-ui')
+
     def test_version_names_the_time_and_commit(self):
         stamp = datetime.datetime(2026, 11, 14, 9, 30, tzinfo=datetime.timezone.utc)
         self.assertEqual(dev.dev_version('0.2.0', stamp, 'abcdef1234567890'), '0.2.0+dev20261114093000000000.gabcdef123')

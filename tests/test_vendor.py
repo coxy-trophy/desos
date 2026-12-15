@@ -40,8 +40,8 @@ class VendorTests(unittest.TestCase):
     def test_rootfs_build_installs_vendor_sources_before_the_first_update(self):
         script = (ROOT / 'image/build-rootfs.sh').read_text()
         update = script.index('apt-get -o DPkg::Lock::Timeout=300 update')
-        self.assertLess(script.index('vendor/keyrings/*.gpg'), update)
-        self.assertLess(script.index('vendor/*.sources'), update)
+        self.assertLess(script.index('vendor/keyrings/brave-browser-archive-keyring.gpg'), update)
+        self.assertLess(script.index('vendor/brave-browser.sources'), update)
         self.assertIn("code code/add-microsoft-repo boolean false", script)
 
     def test_the_replaced_applications_are_gone_and_the_new_ones_listed(self):
@@ -49,13 +49,21 @@ class VendorTests(unittest.TestCase):
                     if line.strip() and not line.startswith('#')}
         for gone in ('thunar', 'mousepad', 'epiphany-browser', 'ristretto'):
             self.assertNotIn(gone, packages)
-        for wanted in ('brave-browser', 'code', 'vlc', 'cups', 'zip', 'unzip', '7zip', 'git', 'rustup'):
+        for wanted in ('brave-browser', 'gnome-text-editor', 'vlc', 'cups', 'zip', 'unzip', '7zip', 'git', 'rustup'):
             self.assertIn(wanted, packages)
+
+    def test_microsoft_binary_is_limited_to_opt_in_personal_builds(self):
+        self.assertNotIn('code', (ROOT / 'image/packages.list').read_text().splitlines())
+        script = (ROOT / 'image/build-rootfs.sh').read_text()
+        self.assertNotIn('vendor/*.sources', script)
+        self.assertIn('if [[ ${DESOS_INCLUDE_VSCODE:-0} == 1 ]]; then\n    packages+=(code)\nfi', script)
+        self.assertIn('desos-personal-build', script)
+        self.assertIn('Personal build residue', script)
 
     def test_defaults_point_at_the_chosen_applications(self):
         text = (ROOT / 'system/rootfs/etc/xdg/mimeapps.list').read_text()
         for line in ('x-scheme-handler/https=brave-browser.desktop', 'inode/directory=des-files.desktop',
-                     'video/mp4=vlc.desktop', 'text/plain=com.microsoft.VSCode.desktop;code.desktop;'):
+                     'video/mp4=vlc.desktop', 'text/plain=com.microsoft.VSCode.desktop;code.desktop;org.gnome.TextEditor.desktop;'):
             self.assertIn(line + '\n', text)
 
 

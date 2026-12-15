@@ -16,6 +16,7 @@ polkitd
 pkexec
 greetd
 network-manager
+network-manager-openvpn
 wpasupplicant
 wireless-regdb
 linux-firmware
@@ -51,6 +52,15 @@ gnome-keyring
 python3
 python3-gi
 python3-websocket
+# The image build disables recommendations, so include the runtime tools explicitly.
+python3-aiortc
+bubblewrap
+libpocketsphinx5
+pocketsphinx-en-us
+tesseract-ocr
+tesseract-ocr-eng
+poppler-utils
+ffmpeg
 gir1.2-secret-1
 libegl1
 libgl1-mesa-dri
@@ -100,10 +110,9 @@ zstd
 xz-utils
 gzip
 cpio
-# Everyday applications. Brave and Visual Studio Code come from their makers'
-# repositories (image/vendor/). Files and the calculator are part of DEs-UI.
+# Everyday applications. See image/vendor/ for opt-in personal builds.
 brave-browser
-code
+gnome-text-editor
 vlc
 # Printing: CUPS, with driverless printing over the network and USB.
 cups

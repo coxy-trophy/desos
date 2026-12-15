@@ -205,13 +205,31 @@ def validate_home(home, fingerprint):
             'dedicated GPG homedir must be owned by this user with mode 0700 or stricter')
     return home,fingerprint.upper()
 
+def require_valid_signature(status, fingerprint):
+    """VALIDSIG can accompany EXPKEYSIG. Apply one policy to both signature formats."""
+    records = [line.split()[1:] for line in status.splitlines() if line.startswith('[GNUPG:] ')]
+    bad = {'BADSIG', 'ERRSIG', 'EXPSIG', 'EXPKEYSIG', 'REVKEYSIG', 'NO_PUBKEY', 'FAILURE', 'ERROR'}
+    rejected = sorted({r[0] for r in records if r and r[0] in bad})
+    require(not rejected, 'signature rejected by archive policy: ' + ', '.join(rejected))
+    valid = [r[1] for r in records if len(r) >= 2 and r[0] == 'VALIDSIG']
+    require(valid == [fingerprint] and sum(r[:1] == ['GOODSIG'] for r in records) == 1,
+            'signature did not validate with the exact selected signing key')
+
+
+def check_key_lifetime(fields, now):
+    """Leave time to deliver a replacement before clients reject the archive."""
+    require(len(fields) > 6 and fields[1] not in ('e', 'r', 'd', 'i'), 'unusable archive key')
+    expiry = fields[6] or '0'
+    require(expiry.isdecimal(), 'malformed signing key expiry')
+    require(int(expiry) == 0 or int(expiry) >= now + 30 * 86400,
+            'archive key expires in less than 30 days; renew before building')
+
+
 def verify_signature(home, fingerprint, signature, source=None):
     args=['--status-fd','1','--verify',str(signature)]
     if source is not None: args.append(str(source))
     status=gpg_run(home,args)
-    valid=[line.split()[2] for line in status.splitlines()
-           if line.startswith('[GNUPG:] VALIDSIG ') and len(line.split())>=3]
-    require(valid==[fingerprint],'signature did not validate with the exact selected signing key')
+    require_valid_signature(status, fingerprint)
 
 def sign(home, fingerprint, source, destination, clear=False):
     args=['--status-fd','1','--local-user',fingerprint+'!','--armor',
@@ -220,11 +238,18 @@ def sign(home, fingerprint, source, destination, clear=False):
     require(destination.is_file() and destination.stat().st_size>0,'signer produced no signature')
     verify_signature(home,fingerprint,destination,None if clear else source)
 
-def make_release(index_paths, directory, epoch, description='DesOS offline development components'):
+CHANNEL_LIFETIME = 14 * 86400
+
+
+def make_release(index_paths, directory, epoch, description='DesOS offline development components', *, network=False):
     date=format_datetime(datetime.fromtimestamp(epoch,timezone.utc),usegmt=True)
     lines=['Origin: DesOS','Label: DesOS','Suite: desos','Codename: desos',
            'Date: '+date,'Architectures: amd64','Components: main',
            'Description: '+description]
+    if network:
+        require(epoch <= 253402300799 - CHANNEL_LIFETIME, 'network timestamp out of range')
+        expiry = datetime.fromtimestamp(epoch + CHANNEL_LIFETIME, timezone.utc)
+        lines.append('Valid-Until: ' + format_datetime(expiry, usegmt=True))
     for algorithm,label in [('sha256','SHA256'),('sha512','SHA512')]:
         lines.append(label+':')
         for path in index_paths:
@@ -263,7 +288,9 @@ def build_repository(inputs, output, gpg_home, fingerprint, epoch=None, evidence
     primary=[]; pending=False
     for line in keys.splitlines():
         fields=line.split(':')
-        if fields[0]=='sec': pending=True
+        if fields[0]=='sec':
+            check_key_lifetime(fields, max(timestamp, int(time.time())))
+            pending=True
         elif fields[0]=='ssb': pending=False
         elif fields[0]=='fpr' and pending:
             require(len(fields)>9,'malformed GPG fingerprint response')
@@ -310,7 +337,7 @@ def build_repository(inputs, output, gpg_home, fingerprint, epoch=None, evidence
     compressed.write_bytes(gzip.compress(text.encode(),mtime=0))
     release=index.parents[2]/'Release'
     release.write_text(make_release([index,compressed],release.parent,timestamp,
-                                    *([description] if description else [])))
+                                    *([description] if description else []), network=bool(extra and 'channel' in extra)))
     release_sig=release.with_name('Release.gpg'); inrelease=release.with_name('InRelease')
     sign(home,fingerprint,release,release_sig)
     sign(home,fingerprint,release,inrelease,clear=True)
